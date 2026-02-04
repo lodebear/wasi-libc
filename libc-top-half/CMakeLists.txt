@@ -144,12 +144,7 @@ list(REMOVE_ITEM globbed_headers
   musl/include/wordexp.h
 )
 
-# Exclude `netdb.h` from all of the p1 targets.
-if(WASI STREQUAL "p1")
-  list(REMOVE_ITEM globbed_headers
-    musl/include/netdb.h
-  )
-endif()
+
 
 foreach(header ${globbed_headers})
   if(${header} MATCHES "^musl/include/")

@@ -7,11 +7,15 @@
 #include <assert.h>
 #include <wasi/api.h>
 #include <errno.h>
+#include <wasi/monocp_socket.h>
 
 static_assert(SHUT_RD == __WASI_SDFLAGS_RD, "Value mismatch");
 static_assert(SHUT_WR == __WASI_SDFLAGS_WR, "Value mismatch");
 
 int shutdown(int socket, int how) {
+  if (__wasilibc_monocp_is_socket_fd(socket)) {
+    return __wasilibc_monocp_shutdown(socket, how);
+  }
   // Validate shutdown flags.
   if (how != SHUT_RD && how != SHUT_WR && how != SHUT_RDWR) {
     errno = EINVAL;

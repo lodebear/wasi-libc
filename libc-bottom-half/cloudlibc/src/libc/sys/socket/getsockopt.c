@@ -7,9 +7,14 @@
 #include <wasi/api.h>
 #include <errno.h>
 #include <string.h>
+#include <wasi/monocp_socket.h>
 
 int getsockopt(int socket, int level, int option_name,
                void *restrict option_value, socklen_t *restrict option_len) {
+  if (__wasilibc_monocp_is_socket_fd(socket)) {
+    return __wasilibc_monocp_getsockopt(socket, level, option_name,
+                                        option_value, option_len);
+  }
   // Only support SOL_SOCKET options for now.
   if (level != SOL_SOCKET) {
     errno = ENOPROTOOPT;

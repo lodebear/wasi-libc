@@ -2,6 +2,7 @@
 #include <unistd.h>
 #include <wasi/api.h>
 #include <wasi/libc.h>
+#include <wasi/monocp_socket.h>
 
 #ifndef __wasip1__
 #include <wasi/descriptor_table.h>
@@ -32,6 +33,8 @@ int close(int fd) {
   __wasilibc_populate_preopens();
 
 #if defined(__wasip1__)
+  if (__wasilibc_monocp_is_socket_fd(fd))
+    return __wasilibc_monocp_close(fd);
   __wasi_errno_t error = __wasi_fd_close(fd);
   if (error != 0) {
     errno = error;

@@ -1,2 +1,5 @@
 sysroot
 build
+sysroot-monocp
+build-monocp
+.git-disabled/

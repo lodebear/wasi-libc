@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <unistd.h>
 #include <wasi/api.h>
+#include <wasi/monocp_socket.h>
 
 #ifndef __wasip1__
 #include <wasi/descriptor_table.h>
@@ -19,6 +20,9 @@
 
 ssize_t write(int fildes, const void *buf, size_t nbyte) {
 #if defined(__wasip1__)
+  if (__wasilibc_monocp_is_socket_fd(fildes)) {
+    return __wasilibc_monocp_write(fildes, buf, nbyte);
+  }
   __wasi_ciovec_t iov = {.buf = buf, .buf_len = nbyte};
   size_t bytes_written;
   __wasi_errno_t error =

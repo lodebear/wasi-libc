@@ -35,6 +35,6 @@
 #define SIGSYS    31
 #define SIGUNUSED SIGSYS
 
-#define _NSIG 65
+#define _NSIG 32
 
 #endif
