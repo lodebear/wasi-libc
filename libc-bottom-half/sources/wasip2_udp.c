@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -159,6 +160,22 @@ static void udp_free(void *data) {
 static int udp_set_blocking(void *data, bool blocking) {
   udp_socket_t *udp = (udp_socket_t *)data;
   udp->blocking = blocking;
+  return 0;
+}
+
+static int udp_fcntl_getfl(void *data) {
+  udp_socket_t *udp = (udp_socket_t *)data;
+  int flags = O_RDWR;
+  if (!udp->blocking) {
+    flags |= O_NONBLOCK;
+  }
+  return flags;
+}
+
+static int udp_fcntl_setfl(void *data, int flags) {
+  udp_socket_t *udp = (udp_socket_t *)data;
+  // For sockets we only track nonblocking mode.
+  udp->blocking = (flags & O_NONBLOCK) == 0;
   return 0;
 }
 
@@ -860,6 +877,8 @@ static descriptor_vtable_t udp_vtable = {
     .free = udp_free,
 
     .set_blocking = udp_set_blocking,
+    .fcntl_getfl = udp_fcntl_getfl,
+    .fcntl_setfl = udp_fcntl_setfl,
     .fstat = udp_fstat,
 
     .bind = udp_bind,

@@ -1,7 +1,9 @@
 #include "common/time.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <netinet/tcp.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wasi/descriptor_table.h>
@@ -33,6 +35,12 @@ typedef struct {
   poll_own_pollable_t input_pollable;
   streams_own_output_stream_t output;
   poll_own_pollable_t output_pollable;
+
+  // Bytes buffered by MSG_PEEK reads. These bytes are visible to future
+  // reads until consumed by a non-PEEK receive.
+  uint8_t *peek_buffer;
+  size_t peek_len;
+  size_t peek_cap;
 } tcp_socket_state_connected_t;
 
 typedef struct {
@@ -114,6 +122,7 @@ static void tcp_free(void *data) {
       poll_pollable_drop_own(tcp->state.connected.output_pollable);
     streams_input_stream_drop_own(tcp->state.connected.input);
     streams_output_stream_drop_own(tcp->state.connected.output);
+    free(tcp->state.connected.peek_buffer);
     break;
   default:
     break;
@@ -162,9 +171,77 @@ static int tcp_get_write_stream(void *data,
   return 0;
 }
 
+static int tcp_peek_append(tcp_socket_state_connected_t *connection,
+                           const uint8_t *data, size_t len) {
+  if (len == 0) {
+    return 0;
+  }
+  size_t needed = connection->peek_len + len;
+  if (needed > connection->peek_cap) {
+    size_t new_cap = connection->peek_cap == 0 ? 256 : connection->peek_cap;
+    while (new_cap < needed) {
+      if (new_cap > SIZE_MAX / 2) {
+        new_cap = needed;
+        break;
+      }
+      new_cap *= 2;
+    }
+    uint8_t *new_buffer = realloc(connection->peek_buffer, new_cap);
+    if (!new_buffer) {
+      errno = ENOMEM;
+      return -1;
+    }
+    connection->peek_buffer = new_buffer;
+    connection->peek_cap = new_cap;
+  }
+  memcpy(connection->peek_buffer + connection->peek_len, data, len);
+  connection->peek_len += len;
+  return 0;
+}
+
+static size_t tcp_peek_copy(const tcp_socket_state_connected_t *connection,
+                            void *buffer, size_t len) {
+  if (connection->peek_len == 0 || len == 0) {
+    return 0;
+  }
+  size_t n = connection->peek_len < len ? connection->peek_len : len;
+  memcpy(buffer, connection->peek_buffer, n);
+  return n;
+}
+
+static size_t tcp_peek_consume(tcp_socket_state_connected_t *connection,
+                               void *buffer, size_t len) {
+  size_t n = tcp_peek_copy(connection, buffer, len);
+  if (n == 0) {
+    return 0;
+  }
+  size_t remaining = connection->peek_len - n;
+  if (remaining > 0) {
+    memmove(connection->peek_buffer, connection->peek_buffer + n, remaining);
+  }
+  connection->peek_len = remaining;
+  return n;
+}
+
 static int tcp_set_blocking(void *data, bool blocking) {
   tcp_socket_t *tcp = (tcp_socket_t *)data;
   tcp->blocking = blocking;
+  return 0;
+}
+
+static int tcp_fcntl_getfl(void *data) {
+  tcp_socket_t *tcp = (tcp_socket_t *)data;
+  int flags = O_RDWR;
+  if (!tcp->blocking) {
+    flags |= O_NONBLOCK;
+  }
+  return flags;
+}
+
+static int tcp_fcntl_setfl(void *data, int flags) {
+  tcp_socket_t *tcp = (tcp_socket_t *)data;
+  // For sockets we only track nonblocking mode.
+  tcp->blocking = (flags & O_NONBLOCK) == 0;
   return 0;
 }
 
@@ -529,10 +606,8 @@ static ssize_t tcp_recvfrom(void *data, void *buffer, size_t length, int flags,
   // - MSG_WAITALL: we can probably support these relatively easy.
   // - MSG_OOB: could be shimmed by always responding that no OOB data is
   // available.
-  // - MSG_PEEK: could be shimmed by performing the receive into a local
-  // socket-specific buffer. And on subsequent receives first check that buffer.
 
-  const int supported_flags = MSG_DONTWAIT;
+  const int supported_flags = MSG_DONTWAIT | MSG_PEEK;
   if ((flags & supported_flags) != flags) {
     errno = EOPNOTSUPP;
     return -1;
@@ -548,6 +623,21 @@ static ssize_t tcp_recvfrom(void *data, void *buffer, size_t length, int flags,
     return -1;
   }
   tcp_socket_state_connected_t *connection = &socket->state.connected;
+
+  if (length == 0) {
+    return 0;
+  }
+
+  bool peek_only = (flags & MSG_PEEK) != 0;
+
+  // If we have buffered bytes from earlier peeks, use those first.
+  if (connection->peek_len > 0) {
+    size_t n = peek_only ? tcp_peek_copy(connection, buffer, length)
+                         : tcp_peek_consume(connection, buffer, length);
+    if (n > 0) {
+      return (ssize_t)n;
+    }
+  }
 
   bool should_block = socket->blocking;
   if ((flags & MSG_DONTWAIT) != 0) {
@@ -565,9 +655,23 @@ static ssize_t tcp_recvfrom(void *data, void *buffer, size_t length, int flags,
       return wasip2_handle_read_error(error);
 
     if (result.len) {
-      memcpy(buffer, result.ptr, result.len);
+      size_t n = result.len < length ? result.len : length;
+      memcpy(buffer, result.ptr, n);
+
+      if (peek_only) {
+        if (tcp_peek_append(connection, result.ptr, result.len) < 0) {
+          wasip2_list_u8_free(&result);
+          return -1;
+        }
+      } else if (result.len > n) {
+        if (tcp_peek_append(connection, result.ptr + n, result.len - n) < 0) {
+          wasip2_list_u8_free(&result);
+          return -1;
+        }
+      }
+
       wasip2_list_u8_free(&result);
-      return result.len;
+      return (ssize_t)n;
     }
     if (!should_block) {
       errno = EWOULDBLOCK;
@@ -1168,10 +1272,14 @@ static int tcp_poll_register(void *data, poll_state_t *state, short events) {
 
   case TCP_SOCKET_STATE_CONNECTED: {
     if ((events & POLLRDNORM) != 0) {
-      if (__wasilibc_poll_add_input_stream(
-              state, streams_borrow_input_stream(socket->state.connected.input),
-              &socket->state.connected.input_pollable) < 0)
+      if (socket->state.connected.peek_len > 0) {
+        __wasilibc_poll_ready(state, POLLRDNORM);
+      } else if (__wasilibc_poll_add_input_stream(
+                     state,
+                     streams_borrow_input_stream(socket->state.connected.input),
+                     &socket->state.connected.input_pollable) < 0) {
         return -1;
+      }
     }
     if ((events & POLLWRNORM) != 0) {
       if (__wasilibc_poll_add_output_stream(
@@ -1228,6 +1336,8 @@ static descriptor_vtable_t tcp_vtable = {
     .get_read_stream = tcp_get_read_stream,
     .get_write_stream = tcp_get_write_stream,
     .set_blocking = tcp_set_blocking,
+    .fcntl_getfl = tcp_fcntl_getfl,
+    .fcntl_setfl = tcp_fcntl_setfl,
     .fstat = tcp_fstat,
 
     .accept4 = tcp_accept4,
