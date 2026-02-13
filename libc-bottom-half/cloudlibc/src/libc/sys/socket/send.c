@@ -7,12 +7,8 @@
 #include <assert.h>
 #include <wasi/api.h>
 #include <errno.h>
-#include <wasi/monocp_socket.h>
 
 ssize_t send(int socket, const void *buffer, size_t length, int flags) {
-  if (__wasilibc_monocp_is_socket_fd(socket)) {
-    return __wasilibc_monocp_send(socket, buffer, length, flags);
-  }
   // This implementation does not support any flags.
   if (flags != 0) {
     errno = EOPNOTSUPP;

@@ -45,13 +45,13 @@ extern "C" {
 
 #include <bits/alltypes.h>
 
-#if defined(__wasip1__)
+#ifdef __wasilibc_unmodified_upstream /* WASI has no pipe */
 int pipe(int [2]);
 int pipe2(int [2], int);
 #endif
 int close(int);
 int posix_close(int, int);
-#if defined(__wasip1__)
+#ifdef __wasilibc_unmodified_upstream /* WASI has no dup */
 int dup(int);
 int dup2(int, int);
 int dup3(int, int, int);

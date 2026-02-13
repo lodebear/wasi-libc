@@ -6,7 +6,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
-#include <wasi/monocp_socket.h>
 
 #ifndef __wasip1__
 #include <wasi/file_utils.h>
@@ -30,9 +29,6 @@ int fcntl(int fildes, int cmd, ...) {
     case F_GETFL: {
 
 #if defined(__wasip1__)
-      if (__wasilibc_monocp_is_socket_fd(fildes)) {
-        return __wasilibc_monocp_fcntl_getfl(fildes);
-      }
       // Obtain the flags and the rights of the descriptor.
       __wasi_fdstat_t fds;
       __wasi_errno_t error = __wasi_fd_fdstat_get(fildes, &fds);
@@ -77,9 +73,6 @@ int fcntl(int fildes, int cmd, ...) {
       va_end(ap);
 
 #if defined(__wasip1__)
-      if (__wasilibc_monocp_is_socket_fd(fildes)) {
-        return __wasilibc_monocp_fcntl_setfl(fildes, flags);
-      }
       __wasi_fdflags_t fs_flags = flags & 0xfff;
       __wasi_errno_t error =
           __wasi_fd_fdstat_set_flags(fildes, fs_flags);

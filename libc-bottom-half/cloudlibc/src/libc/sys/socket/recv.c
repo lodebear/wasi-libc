@@ -8,15 +8,11 @@
 #include <wasi/api.h>
 #include <errno.h>
 #include <stdint.h>
-#include <wasi/monocp_socket.h>
 
 static_assert(MSG_PEEK == __WASI_RIFLAGS_RECV_PEEK, "Value mismatch");
 static_assert(MSG_WAITALL == __WASI_RIFLAGS_RECV_WAITALL, "Value mismatch");
 
 ssize_t recv(int socket, void *restrict buffer, size_t length, int flags) {
-  if (__wasilibc_monocp_is_socket_fd(socket)) {
-    return __wasilibc_monocp_recv(socket, buffer, length, flags);
-  }
   // Validate flags.
   if ((flags & ~(MSG_PEEK | MSG_WAITALL)) != 0) {
     errno = EOPNOTSUPP;

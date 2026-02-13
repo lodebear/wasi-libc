@@ -8,15 +8,9 @@
 #include <wasi/api.h>
 #include <wasi/descriptor_table.h>
 #include <wasi/file_utils.h>
-#include <wasi/monocp_socket.h>
 
 #if defined(__wasip1__)
 static int poll_impl(struct pollfd *fds, size_t nfds, int timeout) {
-  bool handled = false;
-  int rc = __wasilibc_monocp_poll(fds, nfds, timeout, &handled);
-  if (handled)
-    return rc;
-
   // Construct events for poll().
   size_t maxevents = 2 * nfds + 1;
   __wasi_subscription_t subscriptions[maxevents];

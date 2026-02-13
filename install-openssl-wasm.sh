@@ -3,7 +3,21 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OPENSSL_WASM_ROOT="${OPENSSL_WASM_ROOT:-${ROOT}/../openssl-wasm}"
-SYSROOT="${WASI_SYSROOT:-${ROOT}/sysroot-monocp}"
+WASI_TARGET="${WASI_TARGET:-wasm32-wasip2}"
+
+case "${WASI_TARGET}" in
+  wasm32-wasip1)
+    DEFAULT_SYSROOT="${ROOT}/sysroot-wasip1"
+    ;;
+  wasm32-wasip2)
+    DEFAULT_SYSROOT="${ROOT}/sysroot-wasip2"
+    ;;
+  *)
+    DEFAULT_SYSROOT="${ROOT}/sysroot-${WASI_TARGET}"
+    ;;
+esac
+
+SYSROOT="${WASI_SYSROOT:-${DEFAULT_SYSROOT}}"
 PRECOMPILED="${OPENSSL_WASM_ROOT}/precompiled"
 
 if [[ ! -d "${PRECOMPILED}" ]]; then
@@ -17,11 +31,11 @@ if [[ ! -d "${SYSROOT}" ]]; then
   exit 1
 fi
 
-mkdir -p "${SYSROOT}/include" "${SYSROOT}/lib/wasm32-wasip1"
+mkdir -p "${SYSROOT}/include" "${SYSROOT}/lib/${WASI_TARGET}"
 
 rm -rf "${SYSROOT}/include/openssl"
 cp -R "${PRECOMPILED}/include/openssl" "${SYSROOT}/include/"
-cp -f "${PRECOMPILED}/lib/libssl.a" "${SYSROOT}/lib/wasm32-wasip1/"
-cp -f "${PRECOMPILED}/lib/libcrypto.a" "${SYSROOT}/lib/wasm32-wasip1/"
+cp -f "${PRECOMPILED}/lib/libssl.a" "${SYSROOT}/lib/${WASI_TARGET}/"
+cp -f "${PRECOMPILED}/lib/libcrypto.a" "${SYSROOT}/lib/${WASI_TARGET}/"
 
-echo "Installed OpenSSL headers/libs into ${SYSROOT}"
+echo "Installed OpenSSL headers/libs into ${SYSROOT} for ${WASI_TARGET}"

@@ -5,7 +5,6 @@
 #include <errno.h>
 #include <unistd.h>
 #include <wasi/api.h>
-#include <wasi/monocp_socket.h>
 
 #ifndef __wasip1__
 #include <wasi/descriptor_table.h>
@@ -20,9 +19,6 @@
 
 ssize_t write(int fildes, const void *buf, size_t nbyte) {
 #if defined(__wasip1__)
-  if (__wasilibc_monocp_is_socket_fd(fildes)) {
-    return __wasilibc_monocp_write(fildes, buf, nbyte);
-  }
   __wasi_ciovec_t iov = {.buf = buf, .buf_len = nbyte};
   size_t bytes_written;
   __wasi_errno_t error =
@@ -36,10 +32,16 @@ ssize_t write(int fildes, const void *buf, size_t nbyte) {
   streams_borrow_output_stream_t output_stream;
   poll_borrow_pollable_t pollable;
   bool ok = false;
-  filesystem_error_code_t error_code;
-  descriptor_table_entry_t* entry = 0;
 
-  // Translate the file descriptor to an internal handle
+  // Sockets need POSIX send-like behavior for write().
+  descriptor_table_entry_t* entry = descriptor_table_get_ref(fildes);
+  if (!entry)
+    return -1;
+  if (entry->vtable->sendto) {
+    return entry->vtable->sendto(entry->data, buf, nbyte, 0, NULL, 0);
+  }
+
+  // Translate the file descriptor to an internal stream handle.
   off_t *off;
   if (__wasilibc_write_stream(fildes, &output_stream, &off, &pollable) < 0)
     return -1;

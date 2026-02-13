@@ -5,7 +5,6 @@
 #include <wasi/api.h>
 #include <errno.h>
 #include <unistd.h>
-#include <wasi/monocp_socket.h>
 
 #ifndef __wasip1__
 #include <wasi/descriptor_table.h>
@@ -20,9 +19,6 @@
 
 ssize_t read(int fildes, void *buf, size_t nbyte) {
 #if defined(__wasip1__)
-  if (__wasilibc_monocp_is_socket_fd(fildes)) {
-    return __wasilibc_monocp_read(fildes, buf, nbyte);
-  }
   __wasi_iovec_t iov = {.buf = buf, .buf_len = nbyte};
   size_t bytes_read;
   __wasi_errno_t error = __wasi_fd_read(fildes, &iov, 1, &bytes_read);
@@ -34,7 +30,16 @@ ssize_t read(int fildes, void *buf, size_t nbyte) {
 #elif defined(__wasip2__)
   bool ok = false;
 
-  // Translate the file descriptor to an internal handle
+  // Sockets need POSIX recv-like behavior for read(), notably so that
+  // bytes observed by MSG_PEEK are later consumed by read().
+  descriptor_table_entry_t* entry = descriptor_table_get_ref(fildes);
+  if (!entry)
+    return -1;
+  if (entry->vtable->recvfrom) {
+    return entry->vtable->recvfrom(entry->data, buf, nbyte, 0, NULL, NULL);
+  }
+
+  // Translate the file descriptor to an internal stream handle.
   streams_borrow_input_stream_t input_stream;
   off_t *off;
   if (__wasilibc_read_stream(fildes, &input_stream, &off, NULL) < 0)
