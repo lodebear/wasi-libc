@@ -83,6 +83,14 @@ static int stdio_fstat(void *data, struct stat *buf) {
   return 0;
 }
 
+static off_t stdio_seek(void *data, off_t offset, int whence) {
+  (void)data;
+  (void)offset;
+  (void)whence;
+  errno = ESPIPE;
+  return -1;
+}
+
 static int stdio_fcntl_getfl(void *data) {
   stdio_t *stdio = (stdio_t *)data;
   if (stdio->fd == 0) {
@@ -129,6 +137,7 @@ static descriptor_vtable_t stdio_vtable = {
     .get_read_stream = stdio_get_read_stream,
     .get_write_stream = stdio_get_write_stream,
     .fstat = stdio_fstat,
+    .seek = stdio_seek,
     .fcntl_getfl = stdio_fcntl_getfl,
     .isatty = stdio_isatty,
 };
