@@ -139,6 +139,7 @@ set(bottom_half_sources
   sources/ppoll.c
   sources/preopens.c
   sources/reallocarray.c
+  sources/rlimit.c
   sources/sbrk.c
   sources/truncate.c
   sources/utf8.c
