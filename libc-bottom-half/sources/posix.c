@@ -1,5 +1,5 @@
 //! POSIX-like functions supporting absolute path arguments, implemented in
-//! terms of `__wasilibc_find_relpath` and `*at`-style functions.
+//! terms of `__wasilibc_find_relpath_alloc` and `*at`-style functions.
 
 #include <dirent.h>
 #include <errno.h>
@@ -12,17 +12,16 @@
 #include <wasi/libc-find-relpath.h>
 #include <wasi/libc-nocwd.h>
 #include <wasi/libc.h>
+#include <wasi/report-error.h>
 
+#if defined(__wasip1__) || defined(__wasip2__) || defined(__wasip3__)
 static int find_relpath2(const char *path, char **relative,
                          size_t *relative_len) {
-  // See comments in `preopens.c` for what this trick is doing.
   const char *abs;
-  if (__wasilibc_find_relpath_alloc)
-    return __wasilibc_find_relpath_alloc(path, &abs, relative, relative_len, 1);
-  return __wasilibc_find_relpath(path, &abs, relative, *relative_len);
+  return __wasilibc_find_relpath_alloc(path, &abs, relative, relative_len, 1);
 }
 
-// Helper to call `__wasilibc_find_relpath` and return an already-managed
+// Helper to call `__wasilibc_find_relpath_alloc` and return an already-managed
 // pointer for the `relative` path. This function is not reentrant since the
 // `relative` pointer will point to static data that cannot be reused until
 // `relative` is no longer used.
@@ -44,6 +43,21 @@ static int find_relpath_alt(const char *path, char **relative) {
   *relative = relative_buf;
   return fd;
 }
+#elif defined(__webp2__)
+// For webp2 we always return -1, which will always take these functions down
+// the "no preopen" path, which means in just about every case we know we can
+// just log that this function is unsupported.
+static int find_relpath(const char *path, char **relative) {
+  (void)path;
+  (void)relative;
+  return -1;
+}
+static int find_relpath_alt(const char *path, char **relative) {
+  (void)path;
+  (void)relative;
+  return -1;
+}
+#endif
 
 int open(const char *path, int oflag, ...) {
   // WASI libc's `openat` ignores the mode argument, so call a special
@@ -53,6 +67,10 @@ int open(const char *path, int oflag, ...) {
 
 // See the documentation in libc.h
 int __wasilibc_open_nomode(const char *path, int oflag) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("__wasilibc_open_nomode");
+#endif
+
   char *relative_path;
   int dirfd = find_relpath(path, &relative_path);
 
@@ -66,6 +84,10 @@ int __wasilibc_open_nomode(const char *path, int oflag) {
 }
 
 int access(const char *path, int amode) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("access");
+#endif
+
   char *relative_path;
   int dirfd = find_relpath(path, &relative_path);
 
@@ -80,6 +102,10 @@ int access(const char *path, int amode) {
 
 ssize_t readlink(const char *restrict path, char *restrict buf,
                  size_t bufsize) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("readlink");
+#endif
+
   char *relative_path;
   int dirfd = find_relpath(path, &relative_path);
 
@@ -93,6 +119,15 @@ ssize_t readlink(const char *restrict path, char *restrict buf,
 }
 
 int stat(const char *restrict path, struct stat *restrict buf) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("stat");
+#endif
+
+  if (path[0] == '\0') {
+    errno = ENOENT;
+    return -1;
+  }
+
   char *relative_path;
   int dirfd = find_relpath(path, &relative_path);
 
@@ -106,6 +141,15 @@ int stat(const char *restrict path, struct stat *restrict buf) {
 }
 
 int lstat(const char *restrict path, struct stat *restrict buf) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("lstat");
+#endif
+
+  if (path[0] == '\0') {
+    errno = ENOENT;
+    return -1;
+  }
+
   char *relative_path;
   int dirfd = find_relpath(path, &relative_path);
 
@@ -120,6 +164,10 @@ int lstat(const char *restrict path, struct stat *restrict buf) {
 }
 
 int utime(const char *path, const struct utimbuf *times) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("utime");
+#endif
+
   char *relative_path;
   int dirfd = find_relpath(path, &relative_path);
 
@@ -138,6 +186,10 @@ int utime(const char *path, const struct utimbuf *times) {
 }
 
 int utimes(const char *path, const struct timeval times[2]) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("utimes");
+#endif
+
   char *relative_path;
   int dirfd = find_relpath(path, &relative_path);
 
@@ -159,6 +211,10 @@ int utimes(const char *path, const struct timeval times[2]) {
 }
 
 int unlink(const char *path) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("unlink");
+#endif
+
   char *relative_path;
   int dirfd = find_relpath(path, &relative_path);
 
@@ -175,6 +231,10 @@ int unlink(const char *path) {
 }
 
 int rmdir(const char *path) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("rmdir");
+#endif
+
   char *relative_path;
   int dirfd = find_relpath(path, &relative_path);
 
@@ -188,6 +248,10 @@ int rmdir(const char *path) {
 }
 
 int remove(const char *path) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("remove");
+#endif
+
   char *relative_path;
   int dirfd = find_relpath(path, &relative_path);
 
@@ -199,7 +263,8 @@ int remove(const char *path) {
 
   // First try to remove it as a file.
   int r = __wasilibc_nocwd___wasilibc_unlinkat(dirfd, relative_path);
-  if (r != 0 && (errno == EISDIR || errno == ENOENT)) {
+  if (r != 0 && (errno == EISDIR || errno == ENOENT || errno == EACCES ||
+                 errno == EPERM)) {
     // That failed, but it might be a directory.
     r = __wasilibc_nocwd___wasilibc_rmdirat(dirfd, relative_path);
 
@@ -211,6 +276,11 @@ int remove(const char *path) {
 }
 
 int mkdir(const char *path, mode_t mode) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("mkdir");
+#endif
+
+  (void)mode;
   char *relative_path;
   int dirfd = find_relpath(path, &relative_path);
 
@@ -224,6 +294,10 @@ int mkdir(const char *path, mode_t mode) {
 }
 
 DIR *opendir(const char *dirname) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("opendir");
+#endif
+
   char *relative_path;
   int dirfd = find_relpath(dirname, &relative_path);
 
@@ -239,6 +313,10 @@ DIR *opendir(const char *dirname) {
 int scandir(const char *restrict dir, struct dirent ***restrict namelist,
             int (*filter)(const struct dirent *),
             int (*compar)(const struct dirent **, const struct dirent **)) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("scandir");
+#endif
+
   char *relative_path;
   int dirfd = find_relpath(dir, &relative_path);
 
@@ -253,6 +331,10 @@ int scandir(const char *restrict dir, struct dirent ***restrict namelist,
 }
 
 int symlink(const char *target, const char *linkpath) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("symlink");
+#endif
+
   char *relative_path;
   int dirfd = find_relpath(linkpath, &relative_path);
 
@@ -266,6 +348,10 @@ int symlink(const char *target, const char *linkpath) {
 }
 
 int link(const char *old, const char *new) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("link");
+#endif
+
   char *old_relative_path;
   int old_dirfd = find_relpath_alt(old, &old_relative_path);
 
@@ -284,6 +370,10 @@ int link(const char *old, const char *new) {
 }
 
 int rename(const char *old, const char *new) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("rename");
+#endif
+
   char *old_relative_path;
   int old_dirfd = find_relpath_alt(old, &old_relative_path);
 
@@ -302,47 +392,68 @@ int rename(const char *old, const char *new) {
 }
 
 int chmod(const char *path, mode_t mode) {
+  (void)path;
+  (void)mode;
   // TODO: We plan to support this eventually in WASI, but not yet.
   // Meanwhile, we provide a stub so that libc++'s `<filesystem>`
   // implementation will build unmodified.
+  WASILIBC_LOG_UNSUPPORTED("chmod");
   errno = ENOSYS;
   return -1;
 }
 
 int fchmod(int fd, mode_t mode) {
+  (void)fd;
+  (void)mode;
   // TODO: We plan to support this eventually in WASI, but not yet.
   // Meanwhile, we provide a stub so that libc++'s `<filesystem>`
   // implementation will build unmodified.
+  WASILIBC_LOG_UNSUPPORTED("fchmod");
   errno = ENOSYS;
   return -1;
 }
 
 int fchmodat(int fd, const char *path, mode_t mode, int flag) {
+  (void)fd;
+  (void)path;
+  (void)mode;
+  (void)flag;
   // TODO: We plan to support this eventually in WASI, but not yet.
   // Meanwhile, we provide a stub so that libc++'s `<filesystem>`
   // implementation will build unmodified.
+  WASILIBC_LOG_UNSUPPORTED("fchmodat");
   errno = ENOSYS;
   return -1;
 }
 
 int statvfs(const char *__restrict path, struct statvfs *__restrict buf) {
+  (void)path;
+  (void)buf;
   // TODO: We plan to support this eventually in WASI, but not yet.
   // Meanwhile, we provide a stub so that libc++'s `<filesystem>`
   // implementation will build unmodified.
+  WASILIBC_LOG_UNSUPPORTED("statvfs");
   errno = ENOSYS;
   return -1;
 }
 
 int fstatvfs(int fd, struct statvfs *buf) {
+  (void)fd;
+  (void)buf;
   // TODO: We plan to support this eventually in WASI, but not yet.
   // Meanwhile, we provide a stub so that libc++'s `<filesystem>`
   // implementation will build unmodified.
+  WASILIBC_LOG_UNSUPPORTED("fstatvfs");
   errno = ENOSYS;
   return -1;
 }
 
 // Like `access`, but with `faccessat`'s flags argument.
 int __wasilibc_access(const char *path, int mode, int flags) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("__wasilibc_access");
+#endif
+
   char *relative_path;
   int dirfd = find_relpath(path, &relative_path);
 
@@ -358,6 +469,10 @@ int __wasilibc_access(const char *path, int mode, int flags) {
 // Like `utimensat`, but without the `at` part.
 int __wasilibc_utimens(const char *path, const struct timespec times[2],
                        int flags) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("__waslibc_utimens");
+#endif
+
   char *relative_path;
   int dirfd = find_relpath(path, &relative_path);
 
@@ -373,6 +488,15 @@ int __wasilibc_utimens(const char *path, const struct timespec times[2],
 // Like `stat`, but with `fstatat`'s flags argument.
 int __wasilibc_stat(const char *__restrict path, struct stat *__restrict st,
                     int flags) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("__wasilibc_stat");
+#endif
+
+  if (path[0] == '\0') {
+    errno = ENOENT;
+    return -1;
+  }
+
   char *relative_path;
   int dirfd = find_relpath(path, &relative_path);
 
@@ -387,6 +511,10 @@ int __wasilibc_stat(const char *__restrict path, struct stat *__restrict st,
 
 // Like `link`, but with `linkat`'s flags argument.
 int __wasilibc_link(const char *oldpath, const char *newpath, int flags) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("__wasilibc_link");
+#endif
+
   char *old_relative_path;
   char *new_relative_path;
   int old_dirfd = find_relpath(oldpath, &old_relative_path);
@@ -405,6 +533,10 @@ int __wasilibc_link(const char *oldpath, const char *newpath, int flags) {
 // Like `__wasilibc_link`, but oldpath is relative to olddirfd.
 int __wasilibc_link_oldat(int olddirfd, const char *oldpath,
                           const char *newpath, int flags) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("__wasilibc_link_oldat");
+#endif
+
   char *new_relative_path;
   int new_dirfd = find_relpath(newpath, &new_relative_path);
 
@@ -421,6 +553,10 @@ int __wasilibc_link_oldat(int olddirfd, const char *oldpath,
 // Like `__wasilibc_link`, but newpath is relative to newdirfd.
 int __wasilibc_link_newat(const char *oldpath, int newdirfd,
                           const char *newpath, int flags) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("__wasilibc_link_newat");
+#endif
+
   char *old_relative_path;
   int old_dirfd = find_relpath(oldpath, &old_relative_path);
 
@@ -436,6 +572,10 @@ int __wasilibc_link_newat(const char *oldpath, int newdirfd,
 
 // Like `rename`, but from is relative to fromdirfd.
 int __wasilibc_rename_oldat(int fromdirfd, const char *from, const char *to) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("__wasilibc_rename_oldat");
+#endif
+
   char *to_relative_path;
   int to_dirfd = find_relpath(to, &to_relative_path);
 
@@ -450,6 +590,10 @@ int __wasilibc_rename_oldat(int fromdirfd, const char *from, const char *to) {
 
 // Like `rename`, but to is relative to todirfd.
 int __wasilibc_rename_newat(const char *from, int todirfd, const char *to) {
+#ifdef __webp2__
+  WASILIBC_LOG_UNSUPPORTED("__wasilibc_rename_newat");
+#endif
+
   char *from_relative_path;
   int from_dirfd = find_relpath(from, &from_relative_path);
 

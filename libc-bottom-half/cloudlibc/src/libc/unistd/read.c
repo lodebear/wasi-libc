@@ -6,15 +6,13 @@
 #include <errno.h>
 #include <unistd.h>
 
-#ifndef __wasip1__
+#if !defined(__wasip1__)
+#include <stddefer.h>
 #include <wasi/descriptor_table.h>
 #include <wasi/file_utils.h>
 #include <common/errors.h>
 #include <string.h>
-#endif
-
-#ifdef __wasip3__
-#include <wasi/wasip3_block.h>
+#include "lock.h"
 #endif
 
 ssize_t read(int fildes, void *buf, size_t nbyte) {
@@ -27,68 +25,29 @@ ssize_t read(int fildes, void *buf, size_t nbyte) {
     return -1;
   }
   return bytes_read;
-#elif defined(__wasip2__)
-  bool ok = false;
-
-  // Sockets need POSIX recv-like behavior for read(), notably so that
-  // bytes observed by MSG_PEEK are later consumed by read().
-  descriptor_table_entry_t* entry = descriptor_table_get_ref(fildes);
-  if (!entry)
+#else
+  descriptor_table_entry_t entry;
+  if (descriptor_table_get(fildes, &entry) < 0)
     return -1;
-  if (entry->vtable->recvfrom) {
-    return entry->vtable->recvfrom(entry->data, buf, nbyte, 0, NULL, NULL);
-  }
-
-  // Translate the file descriptor to an internal stream handle.
-  streams_borrow_input_stream_t input_stream;
-  off_t *off;
-  if (__wasilibc_read_stream(fildes, &input_stream, &off, NULL) < 0)
-    return -1;
-
-  // Set up a WASI list of bytes to receive the results
-  wasip2_list_u8_t contents;
-
-  // Read the bytes
-  streams_stream_error_t stream_error;
-  ok = streams_method_input_stream_blocking_read(input_stream,
-                                                 nbyte,
-                                                 &contents,
-                                                 &stream_error);
-  if (!ok)
-    return wasip2_handle_read_error(stream_error);
-
-  // Copy the bytes allocated in the canonical ABI to `buf`
-  memcpy(buf, contents.ptr, contents.len);
-  wasip2_list_u8_free(&contents);
-
-  // Update the offset
-  if (off)
-    *off += contents.len;
-  return contents.len;
-#elif defined(__wasip3__)
-  filesystem_tuple2_stream_u8_future_result_void_error_code_t *stream;
-  off_t *off;
-  if (__wasilibc_read_stream3(fildes, &stream, &off)<0)
-    return -1;
-  wasip3_waitable_status_t status =
-      filesystem_stream_u8_read(stream->f0, buf, nbyte);
-  size_t amount = wasip3_waitable_block_on(status, stream->f0);
-  if (amount > 0 || nbyte == 0) {
-    if (off)
-      *off += amount;
-    return amount;
-  } else {
-    filesystem_result_void_error_code_t error;
-    status = filesystem_future_result_void_error_code_read(stream->f1, &error);
-    amount = wasip3_waitable_block_on(status, stream->f1);
-    if (amount > 0 && error.is_err) {
-      translate_error(error.val.err);
+  defer descriptor_table_entry_dec(entry);
+#if defined(__wasip2__) || defined(__wasip3__)
+  if (entry.vtable->get_read_stream) {
+    wasi_read_t read;
+    if (entry.vtable->get_read_stream(entry.data, &read) < 0)
       return -1;
-    }
-    // EOF
-    return 0;
+    defer STRONG_UNLOCK(*read.state->lock);
+    return __wasilibc_read(&read, buf, nbyte);
+  }
+#elif defined(__webp2__)
+  if (entry.vtable->read) {
+    return entry.vtable->read(entry.data, buf, nbyte);
   }
 #else
-# error "Unsupported WASI version"
+#error "Unknown WASI version"
+#endif
+  if (entry.vtable->recvfrom)
+    return entry.vtable->recvfrom(entry.data, buf, nbyte, 0, NULL, NULL);
+  errno = EOPNOTSUPP;
+  return -1;
 #endif
 }

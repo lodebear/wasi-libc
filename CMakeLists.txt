@@ -12,8 +12,17 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Build type to use" FORCE)
 endif()
 
-# Force a cross-compile to WASI at all times.
-set(CMAKE_SYSTEM_NAME WASI)
+set(TARGET_TRIPLE "wasm32-wasip1" CACHE STRING "WASI target to test")
+set(CMAKE_C_COMPILER_TARGET ${TARGET_TRIPLE})
+
+# Force a cross-compile to WASI or WEB at all times.
+if(TARGET_TRIPLE MATCHES "-wasi")
+  set(CMAKE_SYSTEM_NAME WASI)
+elseif(TARGET_TRIPLE MATCHES "-web")
+  set(CMAKE_SYSTEM_NAME WEB)
+else()
+  message(FATAL_ERROR "Unknown target triple: ${TARGET_TRIPLE}")
+endif()
 
 # I'm not entirely sure why this is necessary on Windows. This may be a bug in
 # CMake, I'm not sure. The problem is that, at least on CI, CMake detects that
@@ -26,6 +35,12 @@ if (CMAKE_HOST_WIN32)
   set(CMAKE_INCLUDE_SYSTEM_FLAG_C "-isystem ")
 endif()
 
+# We're building libc, and the compiler being used may not have a wasm sysroot
+# for libc, so skip this check. Otherwise the `project` call below attempts a
+# link to see if the compiler is working and if that fails it doesn't mean it
+# doesn't work. Let the build keep going to see what happens.
+set(CMAKE_C_COMPILER_WORKS 1)
+
 project(wasi-libc LANGUAGES C ASM)
 
 if(NOT CMAKE_C_COMPILER_ID MATCHES Clang)
@@ -36,7 +51,6 @@ message(STATUS "Found executable for `nm`: ${CMAKE_NM}")
 message(STATUS "Found executable for `ar`: ${CMAKE_AR}")
 message(STATUS "Found executable for `ranlib`: ${CMAKE_RANLIB}")
 
-set(TARGET_TRIPLE "wasm32-wasip1" CACHE STRING "WASI target to test")
 # Note: thin LTO here is just for experimentation. It has known issues:
 # - https://github.com/llvm/llvm-project/issues/91700
 # - https://github.com/llvm/llvm-project/issues/91711
@@ -50,6 +64,8 @@ option(SIMD "Whether or not to build simd-enabled intrinsics into wasi-libc" OFF
 option(BUILD_SHARED "Whether or not to build shared libraries" ON)
 option(CHECK_SYMBOLS "Whether or not to check the exported symbols of libc.a" OFF)
 set(WASI_SDK_VERSION "" CACHE STRING "Version information for wasi-sdk to embed in headers")
+option(ENABLE_WERROR "Whether to compile with `-Werror`" OFF)
+option(LOG_UNSUPPORTED_CALLS "Whether to log error messages when calling unsupported APIs" OFF)
 
 if(TARGET_TRIPLE MATCHES "-threads$")
   set(WASI p1)
@@ -69,9 +85,18 @@ elseif(TARGET_TRIPLE MATCHES "-wasip2$")
 elseif(TARGET_TRIPLE MATCHES "-wasip3$")
   set(WASI p3)
   set(SHARED ON)
+elseif(TARGET_TRIPLE MATCHES "-webp2$")
+  set(WEB p2)
+  set(SHARED ON)
 else()
-  message(FATAL_ERROR "Unknown WASI target triple: ${TARGET_TRIPLE}")
+  message(FATAL_ERROR "Unknown target triple: ${TARGET_TRIPLE}")
 endif()
+
+set(coop_threads_default OFF)
+if(WASI AND (NOT (WASI STREQUAL "p1" OR WASI STREQUAL "p2")))
+  set(coop_threads_default ON)
+endif()
+option(ENABLE_COOP_THREADS "Whether to compile with cooperative threads support" ${coop_threads_default})
 
 if(BUILD_SHARED)
   if (NOT SHARED)
@@ -85,10 +110,10 @@ else()
 endif()
 
 if(TARGET_TRIPLE MATCHES "-threads$")
-  set(THREADS ON)
   add_compile_options(-mthread-model posix -pthread -ftls-model=local-exec -matomics)
+elseif(ENABLE_COOP_THREADS)
+  add_compile_options(-mthread-model posix -pthread -ftls-model=local-exec)
 else()
-  set(THREADS OFF)
   add_compile_options(-mthread-model single)
 endif()
 
@@ -133,18 +158,47 @@ if(SIMD)
     -D__wasilibc_simd_string)
 endif()
 
+if(LOG_UNSUPPORTED_CALLS)
+  add_compile_definitions(WASILIBC_LOG_UNSUPPORTED_CALLS)
+endif()
+
 if(WASI STREQUAL "p1")
   set(__wasip1__ ON)
 elseif(WASI STREQUAL "p2")
   set(__wasip2__ ON)
 elseif(WASI STREQUAL "p3")
   set(__wasip3__ ON)
+elseif(WEB STREQUAL "p2")
+  set(__webp2__ ON)
 else()
   message(FATAL_ERROR "Unknown WASI version: ${WASI}")
 endif()
 
-set(wasip2-version 0.2.0)
-set(wasip3-version 0.3.0-rc-2026-01-06)
+set(wasip2-version 0.2.12)
+set(wasip3-version 0.3.2)
+set(webp2-version 0.2.0)
+
+# =============================================================================
+# Detection of a libcall thread context for wasip3
+
+include(CheckSourceCompiles)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+check_source_compiles(C [[
+  #ifndef __wasm_libcall_thread_context__
+  #error "missing define"
+  #endif
+]] HAVE_WASM_LIBCALL_THREAD_CONTEXT)
+
+if(ENABLE_COOP_THREADS)
+  if(NOT WASI STREQUAL "p3")
+    message(FATAL_ERROR "Cooperative threads are only supported on WASIp3")
+  endif()
+  if (NOT HAVE_WASM_LIBCALL_THREAD_CONTEXT)
+    message(FATAL_ERROR "Cooperative threads require clang 23 or later")
+  endif()
+  set(__wasi_cooperative_threads__ ON)
+else()
+endif()
 
 include(bindings)
 include(builtins)
@@ -172,6 +226,12 @@ add_link_options(
   -resource-dir ${tmp_resource_dir}
 )
 
+if(__webp2__)
+  # TODO(webp2): Manually instruct clang to look at our new webp2 sysroot until
+  # it has been patched in wasi-sdk to know about "webp2" as an OS.
+  add_link_options(-B${SYSROOT_LIB} -L${SYSROOT_LIB})
+endif()
+
 # Expose the public headers to the implementation. We use `-isystem` for
 # purpose for two reasons:
 #
@@ -195,24 +255,32 @@ add_compile_options(
   # TODO: Add -fno-signaling-nans when the compiler supports it.
   -fno-trapping-math
 
-  # Add all warnings, but disable a few which occur in third-party code.
-  -Wall -Wextra -Werror
-  -Wno-null-pointer-arithmetic
-  -Wno-unused-parameter
-  -Wno-sign-compare
-  -Wno-unused-variable
-  -Wno-unused-function
-  -Wno-ignored-attributes
-  -Wno-missing-braces
-  -Wno-ignored-pragmas
-  -Wno-unused-but-set-variable
-  -Wno-unknown-warning-option
-  -Wno-unterminated-string-initialization
+  # Add all warnings. Note that third-party code is compiled with extra flags
+  # to disable warnings that crop up.
+  -Wall -Wextra
 
   # Compiling assembly flags lots of arguments as unused but that's not too
   # interesting so just ignore that.
   $<$<COMPILE_LANGUAGE:ASM>:-Wno-unused-command-line-argument>
 )
+
+if (ENABLE_WERROR)
+  add_compile_options(-Werror)
+endif()
+
+set(WASILIBC_MULTITHREADING OFF)
+if (ENABLE_COOP_THREADS OR TARGET_TRIPLE MATCHES "-threads")
+  set(WASILIBC_MULTITHREADING ON)
+endif()
+
+# In wasip2/wasip3 code we're using `defer { ... }`, so make sure that exists.
+include(CheckCCompilerFlag)
+check_c_compiler_flag(-fdefer-ts HAVE_FDEFER_TS)
+if(HAVE_FDEFER_TS)
+  add_compile_options(-fdefer-ts)
+elseif(NOT WASI STREQUAL "p1")
+  message(FATAL_ERROR "wasip2/wasip3/webp2 require clang 22 or later for `-fdefer-ts`")
+endif()
 
 # =============================================================================
 # Helper functions for adding libraries.
@@ -264,7 +332,7 @@ function(add_internal_shared_library name)
   add_library(${name} SHARED EXCLUDE_FROM_ALL ${ARGN})
   set_pic(${name})
   target_link_libraries(${name} PUBLIC musl-top-half-interface)
-  add_dependencies(${name} sysroot-c builtins)
+  add_dependencies(${name} sysroot-c builtins sysroot-empty-pthread)
   target_compile_options(${name} PRIVATE -fvisibility=default)
   set_target_properties(${name} PROPERTIES NO_SONAME 1)
   clang_format_target(${name})
@@ -332,6 +400,8 @@ if (WASI STREQUAL "p2")
   set(libc_extra_objects libc-bottom-half/sources/wasip2_component_type.o)
 elseif (WASI STREQUAL "p3")
   set(libc_extra_objects libc-bottom-half/sources/wasip3_component_type.o)
+elseif (WEB STREQUAL "p2")
+  set(libc_extra_objects libc-bottom-half/sources/webp2_component_type.o)
 endif()
 
 add_library(c SHARED EXCLUDE_FROM_ALL

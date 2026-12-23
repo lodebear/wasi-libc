@@ -1,5 +1,7 @@
 #ifdef _WASI_EMULATED_SIGNAL
 
+#include <wasi/version.h>
+
 #define SIGHUP    1
 #define SIGINT    2
 #define SIGQUIT   3
@@ -35,6 +37,12 @@
 #define SIGSYS    31
 #define SIGUNUSED SIGSYS
 
+#ifdef __wasip2__
+/* WASI emulates signals 1..31. The gnulib signal mask used by wget
+ * needs the actual bound, not Linux's range of realtime signals. */
 #define _NSIG 32
+#else
+#define _NSIG 65
+#endif
 
 #endif

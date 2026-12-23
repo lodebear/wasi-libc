@@ -8,14 +8,18 @@
 #endif
 #include <string.h>
 #include <stddef.h>
+#include <assert.h>
 #include "pthread_impl.h"
 #include "libc.h"
 #include "atomic.h"
 #include "syscall.h"
+#include <wasi/api.h>
+#include "lock.h"
+#include <wasi/version.h>
+#include <wasi/wasip3_tls.h>
+#include <wasi/libc.h>
 
-#if defined(__wasilibc_unmodified_upstream) || defined(_REENTRANT)
-volatile int __thread_list_lock;
-#endif
+DECLARE_WEAK_LOCK(__thread_list_lock);
 
 #ifndef __wasilibc_unmodified_upstream
 
@@ -40,6 +44,23 @@ struct stack_bounds {
 	size_t size;
 };
 
+static inline unsigned char *get_stack_pointer() {
+  unsigned char *sp;
+#ifdef __wasm_libcall_thread_context__
+  __asm__(
+      ".functype   __wasm_get_stack_pointer () -> (i32)\n"
+      "call __wasm_get_stack_pointer\n"
+      "local.set %0\n"
+      : "=r"(sp));
+#else
+  __asm__(".globaltype __stack_pointer, i32\n"
+          "global.get __stack_pointer\n"
+          "local.set %0\n"
+          : "=r"(sp));
+#endif
+  return sp;
+}
+
 static inline struct stack_bounds get_stack_bounds()
 {
 	struct stack_bounds bounds;
@@ -52,19 +73,14 @@ static inline struct stack_bounds get_stack_bounds()
 		 * how wasm-ld lays out things. For pic, just give up.
 		 */
 #if !defined(__pic__)
-		unsigned char *sp;
-		__asm__(
-			".globaltype __stack_pointer, i32\n"
-			"global.get __stack_pointer\n"
-			"local.set %0\n"
-			: "=r"(sp));
-		if (sp > &__global_base) {
-			bounds.base = &__heap_base;
-			bounds.size = &__heap_base - &__data_end;
-		} else {
-			bounds.base = &__global_base;
-			bounds.size = (size_t)&__global_base;
-		}
+		unsigned char *sp = get_stack_pointer();
+    	if (sp > &__global_base) {
+    	  bounds.base = &__heap_base;
+    	  bounds.size = &__heap_base - &__data_end;
+    	} else {
+    	  bounds.base = &__global_base;
+    	  bounds.size = (size_t)&__global_base;
+    	}
 #else
 		bounds.base = 0;
 		bounds.size = 0;
@@ -74,9 +90,6 @@ static inline struct stack_bounds get_stack_bounds()
 	return bounds;
 }
 
-void __wasi_init_tp() {
-	__init_tp((void *)__get_tp());
-}
 #endif
 
 int __init_tp(void *p)
@@ -97,25 +110,30 @@ int __init_tp(void *p)
 	td->stack = bounds.base;
 	td->stack_size = bounds.size;
 	td->guard_size = 0;
-#ifdef _REENTRANT
-	td->detach_state = DT_JOINABLE;
-	/*
-	 * Initialize the TID to a value which doesn't conflict with
-	 * host-allocated TIDs, so that TID-based locks can work.
-	 *
-	 * Note:
-	 * - Host-allocated TIDs range from 1 to 0x1fffffff. (inclusive)
-	 * - __tl_lock and __lockfile uses TID 0 as "unlocked".
-	 * - __lockfile relies on the fact the most significant two bits
-	 *   of TIDs are 0.
-	 */
-	td->tid = 0x3fffffff;
-#endif
+	#if defined(__wasi_cooperative_threads__)
+	  td->detach_state = DT_JOINABLE;
+	  td->tid = MAIN_THREAD_TID;
+	#elif defined(_REENTRANT)
+	  td->detach_state = DT_JOINABLE;
+	  /*
+	   * Initialize the TID to a value which doesn't conflict with
+	   * host-allocated TIDs, so that TID-based locks can work.
+	   *
+	   * Note:
+	   * - Host-allocated TIDs range from 1 to 0x1fffffff. (inclusive)
+	   * - __tl_lock and __lockfile uses TID 0 as "unlocked".
+	   * - __lockfile relies on the fact the most significant two bits
+	   *   of TIDs are 0.
+	   */
+	  td->tid = 0x3fffffff;
+	#else
+	  td->tid = MAIN_THREAD_TID;
+	#endif
 #endif
 #if defined(__wasilibc_unmodified_upstream) || defined(_REENTRANT)
 	td->locale = &libc.global_locale;
-	td->robust_list.head = &td->robust_list.head;
 #endif
+	td->robust_list.head = &td->robust_list.head;
 	td->sysinfo = __sysinfo;
 	td->next = td->prev = td;
 	return 0;
@@ -137,7 +155,7 @@ static struct tls_module main_tls;
 extern void __wasm_init_tls(void*);
 #endif
 
-#if defined(__wasilibc_unmodified_upstream) || defined(_REENTRANT)
+#if defined(_REENTRANT) && !defined(__wasi_cooperative_threads__)
 void *__copy_tls(unsigned char *mem)
 {
 #ifdef __wasilibc_unmodified_upstream
@@ -268,3 +286,150 @@ static void static_init_tls(size_t *aux)
 
 weak_alias(static_init_tls, __init_tls);
 #endif
+
+#ifdef __wasm_libcall_thread_context__
+
+#ifdef __wasi_cooperative_threads__
+
+// Configure this task's context slot 1 which is the ABI for TLS when coop
+// threads are enabled.
+static void setup_implicit_main_tls(void) {
+  wasip3_context_set_1(__wasilibc_tls_main_thread_base());
+}
+
+#else
+
+// The main thread's TLS is ambiently always present in globals/memory, so
+// nothing need be done here.
+static void setup_implicit_main_tls(void) {}
+
+#endif // __wasi_cooperative_threads__
+
+static void *init_stack_pointer(void) {
+  void *ret;
+  __asm__(".globaltype __init_stack_pointer, i32, immutable\n"
+          "global.get __init_stack_pointer\n"
+          "local.set %0\n"
+          : "=r"(ret));
+  return ret;
+}
+
+// Whether or not the main program stack is in use by some task/thread in this
+// program.
+static bool init_stack_in_use = false;
+
+// Returns a stack to use for a task that's starting, preferring the statically
+// allocated main stack if nothing else is using it at this time.
+static void *task_stack_alloc(void) {
+  if (!init_stack_in_use) {
+    init_stack_in_use = true;
+    return init_stack_pointer();
+  }
+
+  struct stack_bounds bounds = get_stack_bounds();
+  void *new_stack = malloc(bounds.size);
+  if (new_stack == NULL)
+    __builtin_trap();
+  return new_stack + bounds.size;
+}
+
+// Inverse of `task_stack_alloc`.
+static void task_stack_free(void *stack) {
+  if (stack == init_stack_pointer()) {
+    init_stack_in_use = false;
+  } else {
+    free(stack - get_stack_bounds().size);
+  }
+}
+
+// Codes passed to `__wasilibc_task_hook` which are synthesized in the
+// `wit-component` crate in wasm-tools.
+#define SYNC_START 0
+#define SYNC_FINISH 1
+#define ASYNC_START 2
+#define ASYNC_RESUME 3
+#define ASYNC_BLOCK 4
+#define ASYNC_FINISH 5
+#define INITIALIZE_START 6
+#define INITIALIZE_FINISH 7
+#define RESOURCE_DTOR_START 8
+#define RESOURCE_DTOR_FINISH 9
+#define POST_RETURN_START 10
+#define POST_RETURN_FINISH 11
+#define REALLOC_START 12
+#define REALLOC_FINISH 13
+
+// A hook executed by the `__wasm_task_hook` entrypoint defined in an external
+// assembly file. For some more information about context see the documentation
+// on the definition of `__wasm_task_hook`.
+//
+// This is responsible for two pieces of per-task state, the stack and
+// thread-local storage. The two have different lifetimes: a stack is only
+// needed while the task is actually executing, so it's handed back while an
+// async task is blocked, but thread-local storage is shared amongst all
+// component model tasks for the entire lifetime of the program, so it's never
+// allocated nor deallocated.
+void *__wasilibc_task_hook(int hook, void *prev_context_0, void *hook_stack) {
+  switch (hook) {
+    // A task or a unit of normal work is starting so it gets a fresh stack.
+    // Also be sure to install the TLS of the "main thread".
+    case SYNC_START:
+    case ASYNC_START:
+    case INITIALIZE_START:
+    case RESOURCE_DTOR_START:
+    case POST_RETURN_START:
+      setup_implicit_main_tls();
+      assert(!prev_context_0);
+      return task_stack_alloc();
+
+    // A unit of work from above has completed. Deallocate the stack and that's
+    // pretty much it. The main thread TLS is still in place, but that's fine as
+    // we'll be leaving it around for whatever is next.
+    case SYNC_FINISH:
+    case ASYNC_FINISH:
+    case INITIALIZE_FINISH:
+    case RESOURCE_DTOR_FINISH:
+    case POST_RETURN_FINISH:
+      task_stack_free(prev_context_0);
+      return NULL;
+
+    // An async task is blocking, so deallocate the stack. This will then use
+    // context slot 0, now no longer in use, as storage for the task context
+    // pointer manually configured through wasi-libc. This is a special TLS
+    // value which is preserved here to ensure that it's task-local, not shared
+    // amongst all tasks through the shared TLS block. Note that this replaces
+    // the previous value to `NULL` to prevent leaking it anywhere else by
+    // accident.
+    case ASYNC_BLOCK: {
+      task_stack_free(prev_context_0);
+      void *to_preserve = __wasilibc_task_context_get();
+      __wasilibc_task_context_set(NULL);
+      return to_preserve;
+    }
+
+    // A blocked async task is running again, so restore its task context value
+    // (or null if it wasn't ever set previously) and then allocate a fresh
+    // stack.
+    case ASYNC_RESUME:
+      __wasilibc_task_context_set(prev_context_0);
+      return task_stack_alloc();
+
+    // For `realloc` we know that it'll return quickly, have bounded stack
+    // usage, and not be reentrant. Use the hook stack we're already executing
+    // on to avoid otherwise allocating a new stack. Without this, for example,
+    // returning a string from an import would always allocate a new stack
+    // which is a bit wasteful.
+    case REALLOC_START:
+      setup_implicit_main_tls();
+      assert(!prev_context_0);
+      return hook_stack;
+    case REALLOC_FINISH:
+      assert(prev_context_0 == hook_stack);
+      return NULL;
+
+    default:
+      __builtin_trap();
+  }
+}
+
+#endif // __wasm_libcall_thread_context__

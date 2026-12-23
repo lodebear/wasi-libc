@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #define TEST(c)                                                                \
@@ -21,8 +23,6 @@
 int BUFSIZE = 256;
 
 void test_udp_client() {
-  // Prepare server socket
-  int server_port = 4001;
   // Use non-blocking sockets
   int server_socket_fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
   TEST(server_socket_fd != -1);
@@ -31,11 +31,37 @@ void test_udp_client() {
 
   // Bind server to socket
   struct sockaddr_in server_address;
+  socklen_t server_address_len = sizeof(server_address);
   server_address.sin_family = AF_INET;
   server_address.sin_addr.s_addr = htonl(INADDR_ANY);
-  server_address.sin_port = htons(server_port);
+  server_address.sin_port = 0;
   TEST(bind(server_socket_fd, (struct sockaddr *)&server_address,
             sizeof(server_address)) != -1);
+
+  TEST(getsockname(server_socket_fd, (struct sockaddr *)&server_address,
+                   &server_address_len) != -1);
+  int server_port = ntohs(server_address.sin_port);
+
+  {
+    struct pollfd poll_fd = {
+        .fd = server_socket_fd, .events = POLLRDNORM, .revents = 0};
+
+    // This should immediately return with 0 events. Technically this should
+    // take 0 time, but we can't really test for that, so for now just test
+    // behavior.
+    TEST(poll(&poll_fd, 1, 0) == 0);
+
+    // Waiting with a timeout, specified in milliseconds to `poll`, should
+    // block for that amount of time but then return there are no events ready.
+    // This time though the wait time should be at least the timeout time.
+    struct timespec start_time, end_time;
+    clock_gettime(CLOCK_MONOTONIC, &start_time);
+    TEST(poll(&poll_fd, 1, 10) == 0);
+    clock_gettime(CLOCK_MONOTONIC, &end_time);
+    long nanoseconds_elapsed = (end_time.tv_sec - start_time.tv_sec) * 1E9 -
+                               start_time.tv_nsec + end_time.tv_nsec;
+    TEST(nanoseconds_elapsed >= 10 * 1E6);
+  }
 
   // Prepare client socket
   // Use non-blocking sockets
@@ -56,20 +82,34 @@ void test_udp_client() {
   int len = strlen(message);
   char client_buffer[BUFSIZE];
   char server_buffer[BUFSIZE];
-  int connect_result =
-      connect(socket_fd, (struct sockaddr *)&sockaddr_in, sizeof(sockaddr_in));
-  while (connect_result == -1) {
-    connect_result = connect(socket_fd, (struct sockaddr *)&sockaddr_in,
-                             sizeof(sockaddr_in));
-    if (connect_result == -1) {
-      struct pollfd poll_fd = {
-          .fd = socket_fd, .events = POLLWRNORM, .revents = 0};
-      poll(&poll_fd, 1, 100);
-    }
-  }
+  TEST(connect(socket_fd, (struct sockaddr *)&sockaddr_in,
+               sizeof(sockaddr_in)) != -1);
 
   // Write to socket
-  ssize_t bytes_sent = send(socket_fd, message, len + 1, 0);
+  ssize_t bytes_sent;
+  while (!t_status) {
+    bytes_sent = send(socket_fd, message, len + 1, 0);
+    if (bytes_sent != -1)
+      break;
+    if (errno != EWOULDBLOCK)
+      t_error("sendto failed (errno = %d)\n", errno);
+    struct pollfd poll_fd = {
+        .fd = socket_fd, .events = POLLWRNORM, .revents = 0};
+    TEST(poll(&poll_fd, 1, -1) != -1);
+  }
+
+  // Wait for server to be read-ready.
+  while (1) {
+    if (t_status)
+      exit(t_status);
+
+    struct pollfd poll_fd = {
+        .fd = server_socket_fd, .events = POLLRDNORM, .revents = 0};
+    TEST(poll(&poll_fd, 1, -1) != -1);
+    if (poll_fd.revents) {
+      break;
+    }
+  }
 
   // Receive from client
   struct sockaddr_in sockaddr_client;
@@ -78,15 +118,7 @@ void test_udp_client() {
       recvfrom(server_socket_fd, server_buffer, BUFSIZE, 0,
                (struct sockaddr *)&sockaddr_client, &sockaddr_client_len);
   if (bytes_received == -1)
-    if (errno != EWOULDBLOCK)
-      t_error("recvfrom failed (errno = %d)\n", errno);
-
-  while (bytes_received == -1) {
-    struct pollfd poll_fd = {
-        .fd = server_socket_fd, .events = POLLRDNORM, .revents = 0};
-    poll(&poll_fd, 1, 100);
-    bytes_received = recv(server_socket_fd, server_buffer, BUFSIZE, 0);
-  }
+    t_error("recvfrom failed (errno = %d)\n", errno);
 
   TEST(bytes_sent == len + 1);
   TEST(bytes_received == len + 1);
@@ -99,12 +131,12 @@ void test_udp_client() {
   if (bytes_sent == -1) {
     struct pollfd poll_fd = {
         .fd = server_socket_fd, .events = POLLWRNORM, .revents = 0};
-    poll(&poll_fd, 1, 100);
+    TEST(poll(&poll_fd, 1, -1) != -1);
   }
   if (bytes_received == -1) {
     struct pollfd poll_fd = {
         .fd = socket_fd, .events = POLLRDNORM, .revents = 0};
-    poll(&poll_fd, 1, 100);
+    TEST(poll(&poll_fd, 1, -1) != -1);
     // Retry
     bytes_received = recv(socket_fd, client_buffer, BUFSIZE, 0);
   }
@@ -116,6 +148,14 @@ void test_udp_client() {
   // Message received should be the same as message sent
   if (bytes_sent == bytes_received)
     TEST(strcmp(message, client_buffer) == 0);
+
+  int value = -1;
+  socklen_t length = sizeof(value);
+  TEST(getsockopt(socket_fd, SOL_SOCKET, SO_ERROR, &value, &length) == 0 &&
+       value == 0);
+  TEST(getsockopt(server_socket_fd, SOL_SOCKET, SO_ERROR, &value, &length) ==
+           0 &&
+       value == 0);
 
   // Shut down client
   close(socket_fd);

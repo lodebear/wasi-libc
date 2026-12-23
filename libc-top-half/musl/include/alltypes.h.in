@@ -1,6 +1,7 @@
 #define __LITTLE_ENDIAN 1234
 #define __BIG_ENDIAN 4321
 #define __USE_TIME_BITS64 1
+#include <wasi/version.h>
 
 TYPEDEF unsigned _Addr size_t;
 TYPEDEF unsigned _Addr uintptr_t;
@@ -45,6 +46,7 @@ TYPEDEF long blksize_t;
 TYPEDEF _Int64 blkcnt_t;
 TYPEDEF unsigned _Int64 fsblkcnt_t;
 TYPEDEF unsigned _Int64 fsfilcnt_t;
+TYPEDEF unsigned short reclen_t;
 
 TYPEDEF unsigned wint_t;
 TYPEDEF unsigned long wctype_t;

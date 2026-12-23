@@ -3,13 +3,15 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 #include <assert.h>
-#include <wasi/api.h>
-#include <wasi/libc.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
+#include <wasi/api.h>
+#include <wasi/libc.h>
+#include <wasi/report-error.h>
 
-#ifndef __wasip1__
+#if defined(__wasip2__) || defined(__wasip3__)
+#include <stddefer.h>
 #include <wasi/file.h>
 #include <wasi/descriptor_table.h>
 #include <wasi/file_utils.h>
@@ -87,7 +89,7 @@ int __wasilibc_nocwd_openat_nomode(int fd, const char *path, int oflag) {
     return -1;
   }
   return newfd;
-#elif defined(__wasip2__)
+#elif defined(__wasip2__) || defined(__wasip3__)
   // Set up path flags
   filesystem_path_flags_t lookup_flags = 0;
   if ((oflag & O_NOFOLLOW) == 0)
@@ -136,12 +138,14 @@ int __wasilibc_nocwd_openat_nomode(int fd, const char *path, int oflag) {
 
   // Translate the file descriptor to an internal handle
   filesystem_borrow_descriptor_t file_handle;
-  if (fd_to_file_handle(fd, &file_handle) < 0)
+  descriptor_table_entry_t entry;
+  if (fd_to_file_handle(fd, &entry, &file_handle) < 0)
     return -1;
+  defer descriptor_table_entry_dec(entry);
 
   // Construct a WASI string for the path
-  wasip2_string_t path2;
-  if (wasip2_string_from_c(path, &path2) < 0)
+  wasi_string_t wasi_path;
+  if (wasi_string_from_c(path, &wasi_path) < 0)
     return -1;
 
   // Open the file, yielding a new handle
@@ -149,21 +153,23 @@ int __wasilibc_nocwd_openat_nomode(int fd, const char *path, int oflag) {
   filesystem_error_code_t error_code;
   bool ok = filesystem_method_descriptor_open_at(file_handle,
                                                  lookup_flags,
-                                                 &path2,
+                                                 &wasi_path,
                                                  open_flags,
                                                  fs_flags,
                                                  &new_handle,
                                                  &error_code);
   if (!ok) {
-    translate_error(error_code);
+    translate_error(&error_code);
     return -1;
   }
 
   // Update the descriptor table with the new handle
   return __wasilibc_add_file(new_handle, oflag);
-#elif defined(__wasip3__)
-  // TODO(wasip3)
-  errno = ENOTSUP;
+#elif defined(__webp2__)
+  (void)fd;
+  (void)path;
+  WASILIBC_LOG_UNSUPPORTED("__wasilibc_nocwd_openat_nomode");
+  errno = (oflag & O_CREAT) ? EACCES : ENOENT;
   return -1;
 #else
 # error "Unsupported WASI version"
