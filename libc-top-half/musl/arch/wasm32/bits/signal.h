@@ -1,5 +1,7 @@
 #ifdef _WASI_EMULATED_SIGNAL
 
+#include <wasi/version.h>
+
 #define SIGHUP    1
 #define SIGINT    2
 #define SIGQUIT   3

@@ -813,6 +813,7 @@ getpagesize
 getpeername
 getpid
 getprotobyname
+getrlimit
 getrusage
 getservbyname
 getservbyport
@@ -1280,6 +1281,7 @@ setenv
 setkey
 setlinebuf
 setlocale
+setrlimit
 setsockopt
 setstate
 setvbuf

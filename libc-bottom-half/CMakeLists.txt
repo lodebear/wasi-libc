@@ -139,7 +139,6 @@ set(bottom_half_sources
   sources/ppoll.c
   sources/preopens.c
   sources/reallocarray.c
-  sources/rlimit.c
   sources/sbrk.c
   sources/truncate.c
   sources/utf8.c
@@ -184,6 +183,7 @@ endif()
 # wasip2-specific
 if(WASI STREQUAL "p2")
   list(APPEND bottom_half_sources
+    sources/rlimit.c
     sources/wasip2.c
     sources/wasip2_stdio.c
   )

@@ -1,9 +1,9 @@
 #define _GNU_SOURCE
 #include "test.h"
 #include <errno.h>
-#include <string.h>
 #include <limits.h>
 #include <stdio.h>
+#include <string.h>
 
 #define TEST(c, ...) ((c) || (t_error(#c " failed: " __VA_ARGS__), 0))
 
