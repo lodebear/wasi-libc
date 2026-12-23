@@ -70,6 +70,9 @@ typedef struct {
 // Pollables here are lazily initialized on-demand.
 typedef struct {
 #ifdef __wasip2__
+  // Bytes consumed from the host by MSG_PEEK but not yet read by the guest.
+  uint8_t *peek;
+  size_t peek_len;
   streams_own_input_stream_t input;
   poll_own_pollable_t input_pollable;
   streams_own_output_stream_t output;

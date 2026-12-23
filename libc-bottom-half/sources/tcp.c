@@ -137,6 +137,7 @@ static void tcp_free(void *data) {
       poll_pollable_drop_own(state->input_pollable);
     if (state->output_pollable.__handle != 0)
       poll_pollable_drop_own(state->output_pollable);
+    free(state->peek);
     streams_input_stream_drop_own(state->input);
     streams_output_stream_drop_own(state->output);
 #else
@@ -925,10 +926,12 @@ static ssize_t tcp_recvfrom(void *data, void *buffer, size_t length, int flags,
   // - MSG_WAITALL: we can probably support these relatively easy.
   // - MSG_OOB: could be shimmed by always responding that no OOB data is
   // available.
-  // - MSG_PEEK: could be shimmed by performing the receive into a local
-  // socket-specific buffer. And on subsequent receives first check that buffer.
 
+#ifdef __wasip2__
+  const int supported_flags = MSG_DONTWAIT | MSG_PEEK;
+#else
   const int supported_flags = MSG_DONTWAIT;
+#endif
   if ((flags & supported_flags) != flags) {
     errno = EOPNOTSUPP;
     return -1;
@@ -949,6 +952,41 @@ static ssize_t tcp_recvfrom(void *data, void *buffer, size_t length, int flags,
   if ((flags & MSG_DONTWAIT) != 0)
     read.blocking = false;
 
+#ifdef __wasip2__
+  tcp_socket_t *tcp = data;
+  tcp_socket_state_connected_t *conn = &tcp->state.connected;
+  if (length == 0)
+    return 0;
+  if ((flags & MSG_PEEK) && !conn->peek_len) {
+    // Allocate before reading: a failed allocation must not discard bytes.
+    // A short read is permitted on TCP, so bound the per-socket buffer.
+    size_t size = length < 65536 ? length : 65536;
+    uint8_t *peek = malloc(size);
+    if (!peek)
+      return -1;
+    ssize_t n = __wasilibc_read(&read, peek, size);
+    if (n <= 0) {
+      free(peek);
+      return n;
+    }
+    conn->peek = peek;
+    conn->peek_len = n;
+  }
+  if (conn->peek_len) {
+    size_t n = length < conn->peek_len ? length : conn->peek_len;
+    memcpy(buffer, conn->peek, n);
+    if (!(flags & MSG_PEEK)) {
+      conn->peek_len -= n;
+      if (conn->peek_len)
+        memmove(conn->peek, conn->peek + n, conn->peek_len);
+      else {
+        free(conn->peek);
+        conn->peek = NULL;
+      }
+    }
+    return n;
+  }
+#endif
   return __wasilibc_read(&read, buffer, length);
 }
 
@@ -1189,9 +1227,11 @@ static int tcp_poll_register(void *data, poll_state_t *state, short events) {
     tcp_socket_state_connected_t *conn = &socket->state.connected;
     if ((events & POLLRDNORM) != 0) {
 #ifdef __wasip2__
-      if (__wasilibc_poll_add_input_stream(
-              state, streams_borrow_input_stream(conn->input),
-              &conn->input_pollable) < 0)
+      if (conn->peek_len)
+        __wasilibc_poll_ready(state, POLLRDNORM);
+      else if (__wasilibc_poll_add_input_stream(
+                   state, streams_borrow_input_stream(conn->input),
+                   &conn->input_pollable) < 0)
         return -1;
 #else
       if (__wasilibc_read_poll(&conn->receive, state) < 0)
@@ -1668,7 +1708,10 @@ static int tcp_setsockopt(void *data, int level, int optname,
 static descriptor_vtable_t tcp_vtable = {
     .free = tcp_free,
 
+#ifndef __wasip2__
+    // On Preview 2 let read() go through recvfrom so it sees peeked bytes.
     .get_read_stream = tcp_get_read_stream,
+#endif
     .get_write_stream = tcp_get_write_stream,
     .set_blocking = tcp_set_blocking,
     .fstat = tcp_fstat,

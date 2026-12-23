@@ -2,6 +2,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -41,6 +42,26 @@ int main(void) {
        4);
   TEST(memcmp(buf, "ping", 4) == 0);
   TEST(src_len == 0);
+
+#ifdef __wasip2__
+  // wget peeks at the response, then reads it through read(). Duplicates
+  // share both the unread bytes and their readiness.
+  TEST(send(cfd, "next", 4, 0) == 4);
+  TEST(recv(sfd, buf, 4, MSG_PEEK) == 4);
+  TEST(memcmp(buf, "next", 4) == 0);
+  int copy = dup(sfd);
+  TEST(copy >= 0);
+  struct pollfd pfd = {.fd = copy, .events = POLLIN};
+  TEST(poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLIN));
+  TEST(recv(copy, buf, 2, MSG_PEEK | MSG_DONTWAIT) == 2);
+  TEST(memcmp(buf, "ne", 2) == 0);
+  TEST(read(sfd, buf, 2) == 2);
+  TEST(memcmp(buf, "ne", 2) == 0);
+  TEST(recv(copy, buf, sizeof(buf), MSG_DONTWAIT) == 2);
+  TEST(memcmp(buf, "xt", 2) == 0);
+  TEST(recv(copy, buf, 1, MSG_PEEK | MSG_DONTWAIT) == -1 && errno == EAGAIN);
+  TEST(close(copy) == 0);
+#endif
 
   TEST(close(sfd) == 0);
   TEST(close(cfd) == 0);
