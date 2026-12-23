@@ -1,9 +1,9 @@
 #include <stdlib.h>
+#include <string.h>
 #include <sysexits.h>
 #include <wasi/api.h>
 
 #ifndef __wasip1__
-#include <string.h>
 #include <wasi/libc-environ.h>
 #endif
 
@@ -65,8 +65,6 @@ __attribute__((__weak__, nodebug)) int __main_void(void) {
     _Exit(EX_OSERR);
   }
 
-  // Call `__main_argc_argv` with the arguments!
-  return __main_argc_argv(argc, argv);
 #elif defined(__wasip2__) || defined(__wasip3__)
 #ifdef __wasip2__
   typedef wasip2_list_string_t list_string_t;
@@ -114,16 +112,22 @@ __attribute__((__weak__, nodebug)) int __main_void(void) {
   // Free the WASI argument list
   list_string_free(&argument_list);
 
-  // Call `__main_argc_argv` with the arguments!
-  return __main_argc_argv(argc, argv);
 #elif defined(__webp2__)
   // See comments in crt1-reactor.c.
   if (!__main_argc_argv) {
     return 0;
   }
   static char *argv[] = {"./this.program", NULL};
-  return __main_argc_argv(1, argv);
+  size_t argc = 1;
 #else
 #error "Unknown WASI version"
 #endif
+
+  // WASI bypasses musl's __libc_start_main. Initialize its program names
+  // from the same argument storage we pass to main, even for an empty argv.
+  extern char *__progname, *__progname_full;
+  __progname_full = argc ? argv[0] : "";
+  char *slash = strrchr(__progname_full, '/');
+  __progname = slash ? slash + 1 : __progname_full;
+  return __main_argc_argv(argc, argv);
 }
