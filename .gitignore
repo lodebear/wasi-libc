@@ -1,2 +1,4 @@
 sysroot
 build
+/build-wasip*
+/sysroot-wasip*
