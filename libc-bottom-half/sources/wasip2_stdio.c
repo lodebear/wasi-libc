@@ -1,7 +1,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
-#include <string.h>
+#include <sys/stat.h>
 #include <wasi/descriptor_table.h>
 #include <wasi/stdio.h>
 #include <wasi/wasip2.h>
@@ -75,8 +75,11 @@ static int stdio_get_write_stream(void *data, wasi_write_t *write) {
 }
 
 static int stdio_fstat(void *data, struct stat *buf) {
-  (void)data;
-  memset(buf, 0, sizeof(*buf));
+  stdio_t *stdio = data;
+  // Standard streams have no filesystem metadata and cannot seek.
+  *buf = (struct stat){
+      .st_mode = S_IFIFO | (stdio->fd == 0 ? S_IRUSR : S_IWUSR),
+  };
   return 0;
 }
 

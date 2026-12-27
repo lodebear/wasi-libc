@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #define TEST(c)                                                                \
   do {                                                                         \
@@ -29,6 +30,13 @@ int main(void) {
     printf("testing fd %d\n", i);
     TEST(fstat(i, &stat) == 0);
     printf("st_mode is 0o%o\n", stat.st_mode);
+#ifdef __wasip2__
+    TEST(S_ISFIFO(stat.st_mode));
+    int copy = dup(i);
+    TEST(copy >= 0);
+    TEST(fstat(copy, &stat) == 0 && S_ISFIFO(stat.st_mode));
+    TEST(close(copy) == 0);
+#endif
   }
 
   FILE *f = make_temp_file();

@@ -44,6 +44,9 @@ int main(void) {
     if (TEST(fstatat(dirfd, "", &st, AT_EMPTY_PATH) == 0, "errno = %s\n",
              strerror(errno))) {
       TEST(S_ISDIR(st.st_mode), "\n");
+#ifdef __wasip2__
+      TEST((st.st_mode & 07777) == 0755, "mode = %o\n", st.st_mode);
+#endif
     }
     close(dirfd);
   }
@@ -65,6 +68,9 @@ int main(void) {
          errno, strerror(errno));
     if (TEST(fstat(fileno(f), &st) == 0, "errnp = %s\n", strerror(errno))) {
       TEST(st.st_size == 5, "%jd vs 5\n", (intmax_t)st.st_size);
+#ifdef __wasip2__
+      TEST(st.st_mode == (S_IFREG | 0644), "mode = %o\n", st.st_mode);
+#endif
     }
     fclose(f);
   }
@@ -79,11 +85,19 @@ int main(void) {
                strerror(errno))) {
         TEST(followed_stat.st_ino == target_stat.st_ino, "%ju != %ju\n",
              (uintmax_t)followed_stat.st_ino, (uintmax_t)target_stat.st_ino);
+#ifdef __wasip2__
+        TEST(followed_stat.st_mode == (S_IFREG | 0644), "mode = %o\n",
+             followed_stat.st_mode);
+#endif
       }
       if (TEST(lstat(link_path, &link_stat) == 0, "errno = %s\n",
                strerror(errno))) {
         TEST(S_ISLNK(link_stat.st_mode), "mode = %jo\n",
              (uintmax_t)link_stat.st_mode);
+#ifdef __wasip2__
+        TEST((link_stat.st_mode & 07777) == 0777, "mode = %o\n",
+             link_stat.st_mode);
+#endif
       }
     }
     TEST(unlink(link_path) == 0, "errno = %s\n", strerror(errno));

@@ -421,13 +421,9 @@ void wasip3_write_state_close(wasip3_io_state_t *state) {
 }
 #endif // __wasip3__
 
-#if defined(__wasip2__) || defined(__wasip3__)
-/// Internal implementation of `__wasilibc_write` except that this doesn't
-/// update `write->offset`. That's done in the wrapper around this.
-static ssize_t __wasilibc_write_without_offset_update(wasi_write_t *write,
-                                                      const void *buffer,
-                                                      size_t length) {
-#if defined(__wasip2__)
+#ifdef __wasip2__
+static ssize_t wasip2_write_some(wasi_write_t *write, const void *buffer,
+                                 size_t length) {
   assert(write->output.__handle != 0);
   while (true) {
     streams_stream_error_t error;
@@ -474,6 +470,31 @@ static ssize_t __wasilibc_write_without_offset_update(wasi_write_t *write,
                                      write->timeout) < 0)
       return -1;
   }
+}
+#endif
+
+#if defined(__wasip2__) || defined(__wasip3__)
+/// Internal implementation of `__wasilibc_write` except that this doesn't
+/// update `write->offset`. That's done in the wrapper around this.
+static ssize_t __wasilibc_write_without_offset_update(wasi_write_t *write,
+                                                      const void *buffer,
+                                                      size_t length) {
+#if defined(__wasip2__)
+  // check-write grants space for one chunk. A blocking caller can wait
+  // for more, but must still see its progress if a later chunk fails.
+  if (length > SSIZE_MAX)
+    length = SSIZE_MAX;
+  size_t done = 0;
+  while (done < length) {
+    ssize_t n =
+        wasip2_write_some(write, (const uint8_t *)buffer + done, length - done);
+    if (n <= 0)
+      return done ? (ssize_t)done : n;
+    done += n;
+    if (!write->blocking)
+      break;
+  }
+  return done;
 #elif defined(__wasip3__)
   wasip3_io_state_t *state = write->state;
 

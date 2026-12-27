@@ -124,6 +124,16 @@ static inline void to_public_stat(const filesystem_metadata_hash_value_t *metada
       out->st_mode |= S_IFLNK;
       break;
   }
+#ifdef __wasip2__
+  // WASI supplies only a type. Give archives usable default modes without
+  // implying that the host grants the corresponding access.
+  if (S_ISDIR(out->st_mode))
+    out->st_mode |= 0755;
+  else if (S_ISLNK(out->st_mode))
+    out->st_mode |= 0777;
+  else
+    out->st_mode |= 0644;
+#endif
   filesystem_descriptor_stat_free(in);
 }
 #elif defined(__webp2__)

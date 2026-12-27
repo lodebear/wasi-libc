@@ -59,7 +59,6 @@ int __wasilibc_nocwd_faccessat(int fd, const char *path, int amode, int flag) {
   }
 #elif defined(__wasip2__) || defined(__wasip3__)
   // Translate the file descriptor to an internal handle
-  // Translate the file descriptor to an internal handle
   filesystem_borrow_descriptor_t file_handle;
   descriptor_table_entry_t entry;
   if (fd_to_file_handle(fd, &entry, &file_handle) < 0)
@@ -83,6 +82,31 @@ int __wasilibc_nocwd_faccessat(int fd, const char *path, int amode, int flag) {
     translate_error(&error_code);
     return -1;
   }
+
+#ifdef __wasip2__
+  // A search-only directory handle says nothing about the target's mode.
+  // Ask the host for the requested rights without creating or truncating
+  // anything. Avoid opening special files such as FIFOs, which can block.
+  bool directory = stat_result.type == FILESYSTEM_DESCRIPTOR_TYPE_DIRECTORY;
+  if ((amode & W_OK) &&
+      (directory || stat_result.type == FILESYSTEM_DESCRIPTOR_TYPE_REGULAR_FILE)) {
+    filesystem_descriptor_flags_t rights = directory
+        ? FILESYSTEM_DESCRIPTOR_FLAGS_MUTATE_DIRECTORY
+        : FILESYSTEM_DESCRIPTOR_FLAGS_WRITE;
+    if (amode & R_OK)
+      rights |= FILESYSTEM_DESCRIPTOR_FLAGS_READ;
+    filesystem_own_descriptor_t target;
+    if (!filesystem_method_descriptor_open_at(
+            file_handle, FILESYSTEM_PATH_FLAGS_SYMLINK_FOLLOW, &wasi_path,
+            directory ? FILESYSTEM_OPEN_FLAGS_DIRECTORY : 0, rights,
+            &target, &error_code)) {
+      translate_error(&error_code);
+      return -1;
+    }
+    filesystem_descriptor_drop_own(target);
+    return 0;
+  }
+#endif
 
   // If amode == F_OK, we can return true since we already checked
   // that the file exists
