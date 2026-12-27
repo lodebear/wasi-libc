@@ -12,7 +12,10 @@
 noreturn void _Exit(int status) {
 #if defined(__wasip1__)
   __wasi_proc_exit(status);
-#elif defined(__wasip2__) || defined(__wasip3__)
+#elif defined(__wasip2__)
+  // A parent sees the low eight bits of the exit status, even for exit(-1).
+  exit_exit_with_code((uint8_t)status);
+#elif defined(__wasip3__)
   if (status >= 0 && status <= 255)
     exit_exit_with_code(status);
   exit_result_void_void_t exit_status = { .is_err = status != 0 };

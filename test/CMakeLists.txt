@@ -684,6 +684,7 @@ add_wasilibc_test(stat.c FS)
 add_wasilibc_test(stdio.c FS)
 add_wasilibc_test(stdio_nonblocking.c)
 if(WASI STREQUAL "p2")
+  add_wasilibc_test(exit-status.c)
   add_wasilibc_test(nonblocking-flush.c NOSHARED
     LDFLAGS -Wl,--wrap=streams_method_output_stream_flush)
 endif()
