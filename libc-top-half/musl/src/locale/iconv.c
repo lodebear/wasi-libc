@@ -492,6 +492,10 @@ size_t iconv(iconv_t cd, char **restrict in, size_t *restrict inb, char **restri
 						"\303\252\314\214"
 						+c%256}, &(size_t){4},
 						&ptmp, &(size_t){sizeof tmp});
+#ifdef __wasip2__
+					/* Both code points belong to one input character. */
+					if (tmpx == (size_t)-1) goto ilseq;
+#endif
 					size_t tmplen = ptmp - tmp.c;
 					if (tmplen > *outb) goto toobig;
 					if (tmpx) x++;
@@ -568,7 +572,16 @@ size_t iconv(iconv_t cd, char **restrict in, size_t *restrict inb, char **restri
 			*outb -= k;
 			break;
 		case US_ASCII:
-			if (c > 0x7f) subst: x++, c='*';
+			if (c > 0x7f) {
+			subst:
+#ifdef __wasip2__
+				/* Leave the input at this character so the caller can
+				 * escape it without losing the converted prefix. */
+				goto ilseq;
+#else
+				x++, c='*';
+#endif
+			}
 		default:
 			if (*outb < 1) goto toobig;
 			if (c<256 && c==legacy_map(tomap, c)) {
@@ -666,7 +679,11 @@ size_t iconv(iconv_t cd, char **restrict in, size_t *restrict inb, char **restri
 		case UTF_16BE:
 		case UTF_16LE:
 			if (c < 0x10000 || totype-UCS2BE < 2U) {
+#ifdef __wasip2__
+				if (c >= 0x10000) goto ilseq;
+#else
 				if (c >= 0x10000) c = 0xFFFD;
+#endif
 				if (*outb < 2) goto toobig;
 				put_16((void *)*out, c, totype);
 				*out += 2;
