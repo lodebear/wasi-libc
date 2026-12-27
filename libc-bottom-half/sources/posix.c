@@ -391,6 +391,29 @@ int rename(const char *old, const char *new) {
   return -1;
 }
 
+#ifdef __wasip2__
+// WASI has no mode bits to change. Accept mode copies on existing targets,
+// but preserve lookup errors and the requested symlink behavior.
+int chmod(const char *path, mode_t mode) {
+  return fchmodat(AT_FDCWD, path, mode, 0);
+}
+
+int fchmod(int fd, mode_t mode) {
+  (void)mode;
+  struct stat st;
+  return fstat(fd, &st);
+}
+
+int fchmodat(int fd, const char *path, mode_t mode, int flag) {
+  (void)mode;
+  if (flag & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) {
+    errno = EINVAL;
+    return -1;
+  }
+  struct stat st;
+  return fstatat(fd, path, &st, flag);
+}
+#else
 int chmod(const char *path, mode_t mode) {
   (void)path;
   (void)mode;
@@ -425,6 +448,7 @@ int fchmodat(int fd, const char *path, mode_t mode, int flag) {
   errno = ENOSYS;
   return -1;
 }
+#endif
 
 int statvfs(const char *__restrict path, struct statvfs *__restrict buf) {
   (void)path;
