@@ -34,10 +34,25 @@ int main(void) {
   TEST((dirfd = open(".", O_RDONLY, 0600)) > 2);
 
   TEST(faccessat(dirfd, tmp, F_OK, 0) == 0);
+#ifdef __wasip2__
+  TEST(faccessat(dirfd, tmp, W_OK, 0) == 0);
+#else
   TEST(faccessat(dirfd, tmp, W_OK, 0) == -1);
+#endif
   TEST(faccessat(dirfd, tmp, R_OK, 0) == 0);
 
   close(dirfd);
+
+#ifdef __wasip2__
+  TEST((dirfd = open(".", O_DIRECTORY | O_SEARCH)) > 2);
+  TEST(faccessat(dirfd, tmp, W_OK, 0) == 0);
+  TEST(faccessat(dirfd, tmp, R_OK | W_OK, AT_EACCESS) == 0);
+  TEST(faccessat(dirfd, ".", W_OK, 0) == 0);
+  TEST(faccessat(dirfd, "missing", W_OK, 0) == -1 && errno == ENOENT);
+  struct stat st;
+  TEST(fstatat(dirfd, tmp, &st, 0) == 0 && st.st_size == 6);
+  close(dirfd);
+#endif
 
   // Test with a closed file descriptor
   TEST(faccessat(dirfd, tmp, F_OK, 0) == -1);
