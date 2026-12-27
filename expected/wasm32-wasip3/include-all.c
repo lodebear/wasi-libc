@@ -1,4 +1,3 @@
-#include <__errno.h>
 #include <__errno_values.h>
 #include <__fd_set.h>
 #include <__function___isatty.h>
@@ -177,5 +176,6 @@
 #include <wasi/wasip1.h>
 #include <wasi/wasip2.h>
 #include <wasi/wasip3.h>
+#include <wasi/webp2.h>
 #include <wchar.h>
 #include <wctype.h>

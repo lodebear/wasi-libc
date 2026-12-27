@@ -9,6 +9,7 @@
 #ifdef __wasip2__
 
 typedef struct {
+  descriptor_refcnt_t refcnt;
   int fd;
   // Lazily initialized streams. Depending on `fd` these may never be
   // initialized, for example stdin can never have an output stream.
@@ -17,6 +18,7 @@ typedef struct {
   // Lazily initialized pollables derived from input/output.
   poll_own_pollable_t input_pollable;
   poll_own_pollable_t output_pollable;
+  bool nonblocking;
 } stdio_t;
 
 static void stdio_free(void *data) {
@@ -36,10 +38,7 @@ static void stdio_free(void *data) {
   free(stdio);
 }
 
-static int stdio_get_read_stream(void *data,
-                                 streams_borrow_input_stream_t *out_stream,
-                                 off_t **out_offset,
-                                 poll_own_pollable_t **out_pollable) {
+static int stdio_get_read_stream(void *data, wasi_read_t *read) {
   stdio_t *stdio = (stdio_t *)data;
   if (stdio->fd != 0) {
     errno = EOPNOTSUPP;
@@ -47,18 +46,15 @@ static int stdio_get_read_stream(void *data,
   }
   if (stdio->input.__handle == 0)
     stdio->input = stdin_get_stdin();
-  *out_stream = streams_borrow_input_stream(stdio->input);
-  if (out_offset)
-    *out_offset = NULL;
-  if (out_pollable)
-    *out_pollable = &stdio->input_pollable;
+  read->input = streams_borrow_input_stream(stdio->input);
+  read->offset = NULL;
+  read->pollable = &stdio->input_pollable;
+  read->timeout = 0;
+  read->blocking = !stdio->nonblocking;
   return 0;
 }
 
-static int stdio_get_write_stream(void *data,
-                                  streams_borrow_output_stream_t *out_stream,
-                                  off_t **out_offset,
-                                  poll_own_pollable_t **out_pollable) {
+static int stdio_get_write_stream(void *data, wasi_write_t *write) {
   stdio_t *stdio = (stdio_t *)data;
   if (stdio->output.__handle == 0) {
     if (stdio->fd == 1) {
@@ -70,34 +66,42 @@ static int stdio_get_write_stream(void *data,
       return -1;
     }
   }
-  *out_stream = streams_borrow_output_stream(stdio->output);
-  if (out_offset)
-    *out_offset = NULL;
-  if (out_pollable)
-    *out_pollable = &stdio->output_pollable;
+  write->output = streams_borrow_output_stream(stdio->output);
+  write->offset = NULL;
+  write->pollable = &stdio->output_pollable;
+  write->blocking = !stdio->nonblocking;
+  write->timeout = 0;
   return 0;
 }
 
 static int stdio_fstat(void *data, struct stat *buf) {
+  (void)data;
   memset(buf, 0, sizeof(*buf));
   return 0;
 }
 
-static off_t stdio_seek(void *data, off_t offset, int whence) {
-  (void)data;
-  (void)offset;
-  (void)whence;
-  errno = ESPIPE;
-  return -1;
-}
-
 static int stdio_fcntl_getfl(void *data) {
   stdio_t *stdio = (stdio_t *)data;
+  int flags = stdio->nonblocking ? O_NONBLOCK : 0;
   if (stdio->fd == 0) {
-    return O_RDONLY;
+    return O_RDONLY | flags;
   } else {
-    return O_WRONLY;
+    return O_WRONLY | flags;
   }
+}
+
+// Only O_NONBLOCK can change, as for a file; the other status flags
+// (O_APPEND) mean nothing for a stream and are ignored.
+static int stdio_fcntl_setfl(void *data, int flags) {
+  stdio_t *stdio = (stdio_t *)data;
+  stdio->nonblocking = (flags & O_NONBLOCK) != 0;
+  return 0;
+}
+
+static int stdio_set_blocking(void *data, bool blocking) {
+  stdio_t *stdio = (stdio_t *)data;
+  stdio->nonblocking = !blocking;
+  return 0;
 }
 
 static int stdio_isatty(void *data) {
@@ -136,9 +140,10 @@ static descriptor_vtable_t stdio_vtable = {
     .free = stdio_free,
     .get_read_stream = stdio_get_read_stream,
     .get_write_stream = stdio_get_write_stream,
+    .set_blocking = stdio_set_blocking,
     .fstat = stdio_fstat,
-    .seek = stdio_seek,
     .fcntl_getfl = stdio_fcntl_getfl,
+    .fcntl_setfl = stdio_fcntl_setfl,
     .isatty = stdio_isatty,
 };
 
@@ -152,7 +157,7 @@ static int stdio_add(int fd) {
 
   descriptor_table_entry_t entry;
   entry.vtable = &stdio_vtable;
-  entry.data = stdio;
+  entry.data = &stdio->refcnt;
   return descriptor_table_insert(entry);
 }
 

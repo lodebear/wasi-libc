@@ -8,6 +8,7 @@
 #include <wasi/api.h>
 
 #ifndef __wasip1__
+#include <stddefer.h>
 #include <wasi/file_utils.h>
 #include <common/errors.h>
 #endif
@@ -30,10 +31,12 @@ int posix_fadvise(int fd, off_t offset, off_t len, int advice) {
 
 #if defined(__wasip1__)
   return __wasi_fd_advise(fd, offset, len, advice);
-#elif defined(__wasip2__)
+#elif defined(__wasip2__) || defined(__wasip3__)
   filesystem_borrow_descriptor_t file_handle;
-  if (fd_to_file_handle(fd, &file_handle) < 0)
+  descriptor_table_entry_t entry;
+  if (fd_to_file_handle(fd, &entry, &file_handle) < 0)
     return EBADF;
+  defer descriptor_table_entry_dec(entry);
   if (file_handle.__handle == 0) {
     errno = EBADF;
     return EBADF;
@@ -67,14 +70,14 @@ int posix_fadvise(int fd, off_t offset, off_t len, int advice) {
   }
   bool ok = filesystem_method_descriptor_advise(file_handle, offset, len, fs_advice, &error_code);
   if (!ok) {
-    translate_error(error_code);
+    translate_error(&error_code);
     return errno;
   }
   return 0;
-#elif defined(__wasip3__)
-  // TODO(wasip3)
-  errno = ENOTSUP;
-  return ENOTSUP;
+#elif defined(__webp2__)
+  (void)fd;
+  (void)advice;
+  return 0;
 #else
 # error "Unsupported WASI version"
 #endif

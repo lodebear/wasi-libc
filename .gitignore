@@ -1,5 +1,4 @@
 sysroot
 build
-sysroot-monocp
-build-monocp
-.git-disabled/
+/build-wasip*
+/sysroot-wasip*

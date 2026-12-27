@@ -1,7 +1,9 @@
+#include <common/time.h>
 #include <ctype.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 #include <wasi/sockets_utils.h>
 
 // For now favor the naming of wasip3 which uses the "sockets" namespace
@@ -26,7 +28,6 @@
 #define SOCKETS_ERROR_CODE_DATAGRAM_TOO_LARGE                                  \
   NETWORK_ERROR_CODE_DATAGRAM_TOO_LARGE
 #define SOCKETS_ERROR_CODE_INVALID_STATE NETWORK_ERROR_CODE_INVALID_STATE
-#define SOCKETS_ERROR_CODE_UNKNOWN NETWORK_ERROR_CODE_UNKNOWN
 
 #define SOCKETS_IP_ADDRESS_FAMILY_IPV4 NETWORK_IP_ADDRESS_FAMILY_IPV4
 #define SOCKETS_IP_ADDRESS_FAMILY_IPV6 NETWORK_IP_ADDRESS_FAMILY_IPV6
@@ -37,10 +38,8 @@ typedef network_ipv4_socket_address_t sockets_ipv4_socket_address_t;
 typedef network_ipv4_address_t sockets_ipv4_address_t;
 typedef network_ipv6_socket_address_t sockets_ipv6_socket_address_t;
 typedef network_ipv6_address_t sockets_ipv6_address_t;
-typedef network_ip_socket_address_t sockets_ip_socket_address_t;
 #endif
 
-static bool global_network_initialized = false;
 static const service_entry_t global_services[] = {
     {"domain", 53, SERVICE_PROTOCOL_TCP | SERVICE_PROTOCOL_UDP},
     {"ftp", 21, SERVICE_PROTOCOL_TCP},
@@ -65,6 +64,7 @@ weak_alias(global_services, __wasi_sockets_services_db);
 
 #ifdef __wasip2__
 static network_own_network_t global_network;
+static bool global_network_initialized = false;
 
 network_borrow_network_t __wasi_sockets_utils__borrow_network() {
   if (!global_network_initialized) {
@@ -76,8 +76,12 @@ network_borrow_network_t __wasi_sockets_utils__borrow_network() {
 }
 #endif
 
-int __wasi_sockets_utils__map_error(sockets_error_code_t wasi_error) {
-  switch (wasi_error) {
+int __wasilibc_map_socket_error(sockets_error_code_t *wasi_error) {
+#ifdef __wasip2__
+  switch (*wasi_error) {
+#else
+  switch (wasi_error->tag) {
+#endif
   case SOCKETS_ERROR_CODE_ACCESS_DENIED:
     return EACCES;
   case SOCKETS_ERROR_CODE_NOT_SUPPORTED:
@@ -104,6 +108,10 @@ int __wasi_sockets_utils__map_error(sockets_error_code_t wasi_error) {
     return EHOSTUNREACH;
   case SOCKETS_ERROR_CODE_CONNECTION_REFUSED:
     return ECONNREFUSED;
+#ifdef __wasip3__
+  case SOCKETS_ERROR_CODE_CONNECTION_BROKEN:
+    return EPIPE;
+#endif
   case SOCKETS_ERROR_CODE_CONNECTION_RESET:
     return ECONNRESET;
   case SOCKETS_ERROR_CODE_CONNECTION_ABORTED:
@@ -111,13 +119,14 @@ int __wasi_sockets_utils__map_error(sockets_error_code_t wasi_error) {
   case SOCKETS_ERROR_CODE_DATAGRAM_TOO_LARGE:
     return EMSGSIZE;
 
+  // Note that this error-code serves double-duty for handling invalid API
+  // calls such as writing before connect completes, and it additionally
+  // is used for host-side errors like `ENOTCONN`.
   case SOCKETS_ERROR_CODE_INVALID_STATE:
 #ifdef __wasip2__
   case NETWORK_ERROR_CODE_NOT_IN_PROGRESS:
 #endif
-    abort(); // If our internal state checks are working right, these errors
-             // should never show up.
-    break;
+    return ENOTCONN;
 
 #ifdef __wasip2__
   case NETWORK_ERROR_CODE_NAME_UNRESOLVABLE:
@@ -128,30 +137,41 @@ int __wasi_sockets_utils__map_error(sockets_error_code_t wasi_error) {
     break;
 #endif
 
-  case SOCKETS_ERROR_CODE_UNKNOWN:
+#ifdef __wasip3__
+  case SOCKETS_ERROR_CODE_OTHER:
+    if (wasi_error->val.other.is_some) {
+      wasip3_string_free(&wasi_error->val.other.val);
+      wasi_error->val.other.is_some = false;
+    }
+    return EIO;
+#endif
+
+#ifdef __wasip2__
+  case NETWORK_ERROR_CODE_UNKNOWN:
+#endif
   default:
     return EOPNOTSUPP;
   }
 }
 
-bool __wasi_sockets_utils__parse_address(
-    sockets_ip_address_family_t expected_family, const struct sockaddr *address,
-    socklen_t len, sockets_ip_socket_address_t *result, int *error) {
+int __wasilibc_sockaddr_to_wasi(sockets_ip_address_family_t expected_family,
+                                const struct sockaddr *address, socklen_t len,
+                                sockets_ip_socket_address_t *result) {
   if (address == NULL || len < sizeof(struct sockaddr)) {
-    *error = EINVAL;
-    return false;
+    errno = EINVAL;
+    return -1;
   }
 
   switch (expected_family) {
   case SOCKETS_IP_ADDRESS_FAMILY_IPV4: {
     if (address->sa_family != AF_INET) {
-      *error = EAFNOSUPPORT;
-      return false;
+      errno = EAFNOSUPPORT;
+      return -1;
     }
 
     if (len < sizeof(struct sockaddr_in)) {
-      *error = EINVAL;
-      return false;
+      errno = EINVAL;
+      return -1;
     }
 
     struct sockaddr_in *ipv4 = (struct sockaddr_in *)address;
@@ -166,17 +186,17 @@ bool __wasi_sockets_utils__parse_address(
                                     (ip >> 16) & 0xFF, ip >> 24},
                     }},
     };
-    return true;
+    return 0;
   }
   case SOCKETS_IP_ADDRESS_FAMILY_IPV6: {
     if (address->sa_family != AF_INET6) {
-      *error = EAFNOSUPPORT;
-      return false;
+      errno = EAFNOSUPPORT;
+      return -1;
     }
 
     if (len < sizeof(struct sockaddr_in6)) {
-      *error = EINVAL;
-      return false;
+      errno = EINVAL;
+      return -1;
     }
 
     struct sockaddr_in6 *ipv6 = (struct sockaddr_in6 *)address;
@@ -201,26 +221,27 @@ bool __wasi_sockets_utils__parse_address(
                     .flow_info = ipv6->sin6_flowinfo,
                     .scope_id = ipv6->sin6_scope_id,
                 }}};
-    return true;
+    return 0;
   }
   default: /* unreachable */
     abort();
   }
 }
 
-bool __wasi_sockets_utils__output_addr_validate(
-    sockets_ip_address_family_t expected_family, struct sockaddr *addr,
-    socklen_t *addrlen, output_sockaddr_t *result) {
+int __wasilibc_sockaddr_validate(sockets_ip_address_family_t expected_family,
+                                 struct sockaddr *addr, socklen_t *addrlen,
+                                 output_sockaddr_t *result) {
   // The address parameters must be either both null or both _not_ null.
 
   if (addr == NULL && addrlen == NULL) {
     *result = (output_sockaddr_t){.tag = OUTPUT_SOCKADDR_NULL, .null = {}};
-    return true;
+    return 0;
 
   } else if (addr != NULL && addrlen != NULL) {
     if (expected_family == SOCKETS_IP_ADDRESS_FAMILY_IPV4) {
       if (*addrlen < sizeof(struct sockaddr_in)) {
-        return false;
+        errno = EINVAL;
+        return -1;
       }
 
       *result = (output_sockaddr_t){.tag = OUTPUT_SOCKADDR_V4,
@@ -228,11 +249,12 @@ bool __wasi_sockets_utils__output_addr_validate(
                                         .addr = (struct sockaddr_in *)addr,
                                         .addrlen = addrlen,
                                     }};
-      return true;
+      return 0;
 
     } else if (expected_family == SOCKETS_IP_ADDRESS_FAMILY_IPV6) {
       if (*addrlen < sizeof(struct sockaddr_in6)) {
-        return false;
+        errno = EINVAL;
+        return -1;
       }
 
       *result = (output_sockaddr_t){.tag = OUTPUT_SOCKADDR_V6,
@@ -240,19 +262,20 @@ bool __wasi_sockets_utils__output_addr_validate(
                                         .addr = (struct sockaddr_in6 *)addr,
                                         .addrlen = addrlen,
                                     }};
-      return true;
+      return 0;
 
     } else {
       abort();
     }
 
   } else {
-    return false;
+    errno = EINVAL;
+    return -1;
   }
 }
 
-void __wasi_sockets_utils__output_addr_write(
-    const sockets_ip_socket_address_t input, output_sockaddr_t *output) {
+void __wasilibc_wasi_to_sockaddr(const sockets_ip_socket_address_t input,
+                                 output_sockaddr_t *output) {
   switch (input.tag) {
   case SOCKETS_IP_SOCKET_ADDRESS_IPV4: {
     if (output->tag != OUTPUT_SOCKADDR_V4) {
@@ -313,8 +336,31 @@ void __wasi_sockets_utils__output_addr_write(
   }
 }
 
-int __wasi_sockets_utils__posix_family(
-    sockets_ip_address_family_t wasi_family) {
+int __wasilibc_getsockopt_timeout(monotonic_clock_duration_t timeout,
+                                  void *optval, socklen_t *optlen) {
+  struct timeval tv = duration_to_timeval(timeout);
+  memcpy(optval, &tv,
+         *optlen < sizeof(struct timeval) ? *optlen : sizeof(struct timeval));
+  *optlen = sizeof(struct timeval);
+  return 0;
+}
+
+int __wasilibc_setsockopt_timeout(const void *optval, socklen_t optlen,
+                                  monotonic_clock_duration_t *timeout) {
+  if (optlen < sizeof(struct timeval)) {
+    errno = EINVAL;
+    return -1;
+  }
+  struct timeval tv;
+  memcpy(&tv, optval, sizeof(tv));
+  if (!timeval_to_duration(&tv, timeout)) {
+    errno = EINVAL;
+    return -1;
+  }
+  return 0;
+}
+
+int __wasilibc_wasi_family_to_libc(sockets_ip_address_family_t wasi_family) {
   switch (wasi_family) {
   case SOCKETS_IP_ADDRESS_FAMILY_IPV4:
     return AF_INET;
@@ -325,30 +371,23 @@ int __wasi_sockets_utils__posix_family(
   }
 }
 
-sockets_ip_socket_address_t
-__wasi_sockets_utils__any_addr(sockets_ip_address_family_t family) {
+void __wasilibc_unspecified_addr(sockets_ip_address_family_t family,
+                                 sockets_ip_socket_address_t *out) {
   switch (family) {
   case SOCKETS_IP_ADDRESS_FAMILY_IPV4:
-    return (sockets_ip_socket_address_t){.tag = SOCKETS_IP_SOCKET_ADDRESS_IPV4,
-                                         .val = {.ipv4 = {
-                                                     .port = 0,
-                                                     .address = {0, 0, 0, 0},
-                                                 }}};
+    out->tag = SOCKETS_IP_SOCKET_ADDRESS_IPV4;
+    memset(&out->val.ipv4, 0, sizeof(out->val.ipv4));
+    break;
   case SOCKETS_IP_ADDRESS_FAMILY_IPV6:
-    return (sockets_ip_socket_address_t){
-        .tag = SOCKETS_IP_SOCKET_ADDRESS_IPV6,
-        .val = {.ipv6 = {
-                    .port = 0,
-                    .address = {0, 0, 0, 0, 0, 0, 0, 0},
-                    .flow_info = 0,
-                    .scope_id = 0,
-                }}};
+    out->tag = SOCKETS_IP_SOCKET_ADDRESS_IPV6;
+    memset(&out->val.ipv6, 0, sizeof(out->val.ipv6));
+    break;
   default: /* unreachable */
     abort();
   }
 }
 
-int __wasi_sockets_utils__parse_port(const char *restrict port_str) {
+int __wasilibc_parse_port(const char *restrict port_str) {
   char *end = NULL;
   errno = 0;
   long port = strtol(port_str, &end, 10);
@@ -367,8 +406,7 @@ int __wasi_sockets_utils__parse_port(const char *restrict port_str) {
   return (int)port;
 }
 
-const service_entry_t *
-__wasi_sockets_utils__get_service_entry_by_name(const char *name) {
+const service_entry_t *__wasilibc_get_service_entry_by_name(const char *name) {
   if (!name) {
     return NULL;
   }
@@ -385,7 +423,7 @@ __wasi_sockets_utils__get_service_entry_by_name(const char *name) {
 }
 
 const service_entry_t *
-__wasi_sockets_utils__get_service_entry_by_port(const uint16_t port) {
+__wasilibc_get_service_entry_by_port(const uint16_t port) {
   const service_entry_t *entry = __wasi_sockets_services_db;
   while (entry->s_name) {
     if (entry->port == port) {

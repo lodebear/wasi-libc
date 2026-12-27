@@ -2,17 +2,20 @@
 //
 // SPDX-License-Identifier: BSD-2-Clause
 
-#include <sys/stat.h>
-#include <wasi/api.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
-#include "stat_impl.h"
+#include <sys/stat.h>
+#include <wasi/api.h>
+#include <wasi/report-error.h>
 
 #ifndef __wasip1__
+#include <stddefer.h>
 #include <wasi/file_utils.h>
 #include <common/errors.h>
 #endif
+
+#include "stat_impl.h"
 
 int __wasilibc_nocwd_utimensat(int fd, const char *path, const struct timespec times[2],
                                int flag) {
@@ -38,11 +41,13 @@ int __wasilibc_nocwd_utimensat(int fd, const char *path, const struct timespec t
     errno = error;
     return -1;
   }
-#elif defined(__wasip2__)
+#elif defined(__wasip2__) || defined(__wasip3__)
   // Translate the file descriptor to an internal handle
   filesystem_borrow_descriptor_t file_handle;
-  if (fd_to_file_handle(fd, &file_handle) < 0)
+  descriptor_table_entry_t entry;
+  if (fd_to_file_handle(fd, &entry, &file_handle) < 0)
     return -1;
+  defer descriptor_table_entry_dec(entry);
 
   // Convert timestamps and extract NOW/OMIT flags.
   filesystem_new_timestamp_t new_timestamp_atim;
@@ -58,8 +63,8 @@ int __wasilibc_nocwd_utimensat(int fd, const char *path, const struct timespec t
     lookup_flags |= FILESYSTEM_PATH_FLAGS_SYMLINK_FOLLOW;
 
   // Convert the string into a Wasm string
-  wasip2_string_t path_wasm_string;
-  if (wasip2_string_from_c(path, &path_wasm_string) < 0)
+  wasi_string_t path_wasm_string;
+  if (wasi_string_from_c(path, &path_wasm_string) < 0)
     return -1;
 
   // Perform system call.
@@ -71,12 +76,16 @@ int __wasilibc_nocwd_utimensat(int fd, const char *path, const struct timespec t
                                                                     &new_timestamp_mtim,
                                                                     &error);
   if (!set_times_result) {
-    translate_error(error);
+    translate_error(&error);
     return -1;
   }
-#elif defined(__wasip3__)
-  // TODO(wasip3)
-  errno = ENOTSUP;
+#elif defined(__webp2__)
+  (void)fd;
+  (void)path;
+  (void)times;
+  (void)flag;
+  WASILIBC_LOG_UNSUPPORTED("__wasilibc_nocwd_utimensat");
+  errno = ENOENT;
   return -1;
 #else
 # error "Unsupported WASI version"

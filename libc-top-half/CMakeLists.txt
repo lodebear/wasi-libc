@@ -1,3 +1,22 @@
+# Disable some warnings in this third-party code.
+add_compile_options(
+  -Wno-bitwise-op-parentheses
+  -Wno-dangling-else
+  -Wno-ignored-attributes
+  -Wno-ignored-pragmas
+  -Wno-logical-op-parentheses
+  -Wno-missing-braces
+  -Wno-parentheses
+  -Wno-shift-op-parentheses
+  -Wno-sign-compare
+  -Wno-string-plus-int
+  -Wno-unknown-pragmas
+  -Wno-unused-but-set-variable
+  -Wno-unused-function
+  -Wno-unused-parameter
+  -Wno-unused-variable
+)
+
 # Dummy interface library which helps configure headers/options for internal
 # libraries below.
 add_library(musl-top-half-interface INTERFACE)
@@ -7,14 +26,6 @@ target_include_directories(musl-top-half-interface INTERFACE
   musl/arch/wasm32
   musl/arch/generic
   headers/private)
-target_compile_options(musl-top-half-interface INTERFACE
-  -Wno-parentheses
-  -Wno-shift-op-parentheses
-  -Wno-bitwise-op-parentheses
-  -Wno-logical-op-parentheses
-  -Wno-string-plus-int
-  -Wno-dangling-else
-  -Wno-unknown-pragmas)
 add_dependencies(musl-top-half-interface sysroot_inc)
 
 # =============================================================================
@@ -144,7 +155,12 @@ list(REMOVE_ITEM globbed_headers
   musl/include/wordexp.h
 )
 
-
+# Exclude `netdb.h` from all of the p1 targets and webp2.
+if(WASI STREQUAL "p1" OR WEB STREQUAL "p2")
+  list(REMOVE_ITEM globbed_headers
+    musl/include/netdb.h
+  )
+endif()
 
 foreach(header ${globbed_headers})
   if(${header} MATCHES "^musl/include/")
@@ -219,53 +235,105 @@ set(top_half_sources
   musl/src/network/ntohl.c
   musl/src/network/ntohs.c
   musl/src/stat/futimesat.c
-  musl/src/thread/default_attr.c
-  musl/src/thread/pthread_attr_destroy.c
-  musl/src/thread/pthread_attr_get.c
-  musl/src/thread/pthread_attr_init.c
-  musl/src/thread/pthread_attr_setdetachstate.c
-  musl/src/thread/pthread_attr_setguardsize.c
-  musl/src/thread/pthread_attr_setschedparam.c
-  musl/src/thread/pthread_attr_setstack.c
-  musl/src/thread/pthread_attr_setstacksize.c
-  musl/src/thread/pthread_barrierattr_destroy.c
-  musl/src/thread/pthread_barrierattr_init.c
-  musl/src/thread/pthread_barrierattr_setpshared.c
-  musl/src/thread/pthread_cancel.c
-  musl/src/thread/pthread_cleanup_push.c
-  musl/src/thread/pthread_condattr_destroy.c
-  musl/src/thread/pthread_condattr_init.c
-  musl/src/thread/pthread_condattr_setclock.c
-  musl/src/thread/pthread_condattr_setpshared.c
-  musl/src/thread/pthread_equal.c
-  musl/src/thread/pthread_getattr_np.c
-  musl/src/thread/pthread_getspecific.c
-  musl/src/thread/pthread_key_create.c
-  musl/src/thread/pthread_mutex_destroy.c
-  musl/src/thread/pthread_mutex_init.c
-  musl/src/thread/pthread_mutexattr_destroy.c
-  musl/src/thread/pthread_mutexattr_init.c
-  musl/src/thread/pthread_mutexattr_setprotocol.c
-  musl/src/thread/pthread_mutexattr_setpshared.c
-  musl/src/thread/pthread_mutexattr_setrobust.c
-  musl/src/thread/pthread_mutexattr_settype.c
-  musl/src/thread/pthread_rwlock_destroy.c
-  musl/src/thread/pthread_rwlock_init.c
-  musl/src/thread/pthread_rwlockattr_destroy.c
-  musl/src/thread/pthread_rwlockattr_init.c
-  musl/src/thread/pthread_rwlockattr_setpshared.c
-  musl/src/thread/pthread_self.c
-  musl/src/thread/pthread_setcancelstate.c
-  musl/src/thread/pthread_setcanceltype.c
-  musl/src/thread/pthread_setspecific.c
-  musl/src/thread/pthread_spin_destroy.c
-  musl/src/thread/pthread_spin_init.c
-  musl/src/thread/pthread_testcancel.c
-  musl/src/thread/thrd_sleep.c
+  musl/src/thread/common/__lock.c
+  musl/src/thread/common/__wait.c
+  musl/src/thread/common/__timedwait.c
+  musl/src/thread/common/default_attr.c
+  musl/src/thread/common/pthread_attr_destroy.c
+  musl/src/thread/common/pthread_attr_get.c
+  musl/src/thread/common/pthread_attr_init.c
+  musl/src/thread/common/pthread_attr_setdetachstate.c
+  musl/src/thread/common/pthread_attr_setguardsize.c
+  musl/src/thread/common/pthread_attr_setschedparam.c
+  musl/src/thread/common/pthread_attr_setstack.c
+  musl/src/thread/common/pthread_attr_setstacksize.c
+  musl/src/thread/common/pthread_barrierattr_destroy.c
+  musl/src/thread/common/pthread_barrierattr_init.c
+  musl/src/thread/common/pthread_barrierattr_setpshared.c
+  musl/src/thread/common/pthread_barrier_wait.c
+  musl/src/thread/common/pthread_barrier_destroy.c
+  musl/src/thread/common/pthread_barrier_init.c
+  musl/src/thread/common/pthread_cancel.c
+  musl/src/thread/common/pthread_cleanup_push.c
+  musl/src/thread/common/pthread_condattr_destroy.c
+  musl/src/thread/common/pthread_condattr_init.c
+  musl/src/thread/common/pthread_condattr_setclock.c
+  musl/src/thread/common/pthread_condattr_setpshared.c
+  musl/src/thread/common/pthread_equal.c
+  musl/src/thread/common/pthread_getattr_np.c
+  musl/src/thread/common/pthread_getspecific.c
+  musl/src/thread/common/pthread_key_create.c
+  musl/src/thread/common/pthread_mutex_destroy.c
+  musl/src/thread/common/pthread_mutex_init.c
+  musl/src/thread/common/pthread_mutexattr_destroy.c
+  musl/src/thread/common/pthread_mutexattr_init.c
+  musl/src/thread/common/pthread_mutexattr_setprotocol.c
+  musl/src/thread/common/pthread_mutexattr_setpshared.c
+  musl/src/thread/common/pthread_mutexattr_setrobust.c
+  musl/src/thread/common/pthread_mutexattr_settype.c
+  musl/src/thread/common/pthread_rwlock_destroy.c
+  musl/src/thread/common/pthread_rwlock_init.c
+  musl/src/thread/common/pthread_rwlockattr_destroy.c
+  musl/src/thread/common/pthread_rwlockattr_init.c
+  musl/src/thread/common/pthread_rwlockattr_setpshared.c
+  musl/src/thread/common/pthread_self.c
+  musl/src/thread/common/pthread_setcancelstate.c
+  musl/src/thread/common/pthread_setcanceltype.c
+  musl/src/thread/common/pthread_setspecific.c
+  musl/src/thread/common/pthread_spin_destroy.c
+  musl/src/thread/common/pthread_spin_init.c
+  musl/src/thread/common/pthread_testcancel.c
+  musl/src/thread/common/pthread_cond_broadcast.c
+  musl/src/thread/common/pthread_cond_destroy.c
+  musl/src/thread/common/pthread_cond_init.c
+  musl/src/thread/common/pthread_cond_signal.c
+  musl/src/thread/common/pthread_cond_timedwait.c
+  musl/src/thread/common/pthread_cond_wait.c
+  musl/src/thread/common/pthread_mutex_consistent.c
+  musl/src/thread/common/pthread_mutex_getprioceiling.c
+  musl/src/thread/common/pthread_mutex_setprioceiling.c
+  musl/src/thread/common/pthread_mutex_lock.c
+  musl/src/thread/common/pthread_mutex_timedlock.c
+  musl/src/thread/common/pthread_mutex_trylock.c
+  musl/src/thread/common/pthread_mutex_unlock.c
+  musl/src/thread/common/pthread_once.c
+  musl/src/thread/common/pthread_rwlock_rdlock.c
+  musl/src/thread/common/pthread_rwlock_timedrdlock.c
+  musl/src/thread/common/pthread_rwlock_timedwrlock.c
+  musl/src/thread/common/pthread_rwlock_tryrdlock.c
+  musl/src/thread/common/pthread_rwlock_trywrlock.c
+  musl/src/thread/common/pthread_rwlock_unlock.c
+  musl/src/thread/common/pthread_rwlock_wrlock.c
+  musl/src/thread/common/pthread_spin_lock.c
+  musl/src/thread/common/pthread_spin_trylock.c
+  musl/src/thread/common/pthread_spin_unlock.c
+  musl/src/thread/common/pthread_setconcurrency.c
+  musl/src/thread/common/mtx_destroy.c
+  musl/src/thread/common/mtx_init.c
+  musl/src/thread/common/mtx_lock.c
+  musl/src/thread/common/mtx_timedlock.c
+  musl/src/thread/common/mtx_trylock.c
+  musl/src/thread/common/thrd_sleep.c
+  musl/src/thread/common/thrd_join.c
+  musl/src/thread/common/thrd_yield.c
+  musl/src/thread/common/sem_destroy.c
+  musl/src/thread/common/sem_getvalue.c
+  musl/src/thread/common/sem_init.c
+  musl/src/thread/common/sem_post.c
+  musl/src/thread/common/sem_timedwait.c
+  musl/src/thread/common/sem_trywait.c
+  musl/src/thread/common/sem_wait.c
+  musl/src/thread/common/sem_open.c
+  musl/src/thread/common/lock_ptc.c
+  musl/src/thread/common/pthread_getcpuclockid.c
+  musl/src/thread/common/pthread_getschedparam.c
+  musl/src/thread/common/pthread_setschedparam.c
+  musl/src/thread/common/pthread_setschedprio.c
   musl/src/time/__month_to_secs.c
   musl/src/time/__secs_to_tm.c
   musl/src/time/__tm_to_secs.c
   musl/src/time/__tz.c
+  musl/src/time/__utc.c
   musl/src/time/__year_to_secs.c
   musl/src/time/asctime.c
   musl/src/time/asctime_r.c
@@ -361,10 +429,6 @@ list(REMOVE_ITEM globbed_sources
   musl/src/math/sqrtf.c
   musl/src/math/trunc.c
   musl/src/math/truncf.c
-  musl/src/stdio/__lockfile.c
-  musl/src/stdio/flockfile.c
-  musl/src/stdio/ftrylockfile.c
-  musl/src/stdio/funlockfile.c
   musl/src/stdio/gets.c
   musl/src/stdio/pclose.c
   musl/src/stdio/popen.c
@@ -378,93 +442,40 @@ list(REMOVE_ITEM globbed_sources
 
 list(APPEND top_half_sources ${globbed_sources})
 
-if (NOT (WASI STREQUAL "p1"))
+if (WASI STREQUAL "p2" OR WASI STREQUAL "p3")
   list(APPEND top_half_sources
     musl/src/network/gai_strerror.c
   )
 endif()
 
-if (THREADS)
+if (TARGET_TRIPLE MATCHES "wasip1-threads")
   # pthreads functions needed for actual thread support
   list(APPEND top_half_sources
-    musl/src/stdio/__lockfile.c
-    musl/src/stdio/flockfile.c
-    musl/src/stdio/ftrylockfile.c
-    musl/src/stdio/funlockfile.c
-    musl/src/thread/__lock.c
-    musl/src/thread/__wait.c
-    musl/src/thread/__timedwait.c
-    musl/src/thread/pthread_barrier_destroy.c
-    musl/src/thread/pthread_barrier_init.c
-    musl/src/thread/pthread_barrier_wait.c
-    musl/src/thread/pthread_cond_broadcast.c
-    musl/src/thread/pthread_cond_destroy.c
-    musl/src/thread/pthread_cond_init.c
-    musl/src/thread/pthread_cond_signal.c
-    musl/src/thread/pthread_cond_timedwait.c
-    musl/src/thread/pthread_cond_wait.c
-    musl/src/thread/pthread_create.c
-    musl/src/thread/pthread_detach.c
-    musl/src/thread/pthread_join.c
-    musl/src/thread/pthread_mutex_consistent.c
-    musl/src/thread/pthread_mutex_getprioceiling.c
-    musl/src/thread/pthread_mutex_lock.c
-    musl/src/thread/pthread_mutex_timedlock.c
-    musl/src/thread/pthread_mutex_trylock.c
-    musl/src/thread/pthread_mutex_unlock.c
-    musl/src/thread/pthread_once.c
-    musl/src/thread/pthread_rwlock_rdlock.c
-    musl/src/thread/pthread_rwlock_timedrdlock.c
-    musl/src/thread/pthread_rwlock_timedwrlock.c
-    musl/src/thread/pthread_rwlock_tryrdlock.c
-    musl/src/thread/pthread_rwlock_trywrlock.c
-    musl/src/thread/pthread_rwlock_unlock.c
-    musl/src/thread/pthread_rwlock_wrlock.c
-    musl/src/thread/pthread_spin_lock.c
-    musl/src/thread/pthread_spin_trylock.c
-    musl/src/thread/pthread_spin_unlock.c
-    musl/src/thread/sem_destroy.c
-    musl/src/thread/sem_getvalue.c
-    musl/src/thread/sem_init.c
-    musl/src/thread/sem_post.c
-    musl/src/thread/sem_timedwait.c
-    musl/src/thread/sem_trywait.c
-    musl/src/thread/sem_wait.c
-    musl/src/thread/wasm32/wasi_thread_start.s
-    musl/src/thread/wasm32/__wasilibc_busywait.c
+    musl/src/thread/wasi-threads/futex.c
+    musl/src/thread/wasi-threads/pthread_create.c
+    musl/src/thread/wasi-threads/pthread_detach.c
+    musl/src/thread/wasi-threads/pthread_join.c
+    musl/src/thread/wasi-threads/wasi_thread_start.s
+    musl/src/thread/wasi-threads/__wasilibc_busywait.c
+  )
+elseif(ENABLE_COOP_THREADS)
+  # cooperative threads implementation for WASI Preview 3
+  list(APPEND top_half_sources
+    musl/src/thread/coop-threads/futex.c
+    musl/src/thread/coop-threads/__wasi_coop_thread_start.s
+    musl/src/thread/coop-threads/pthread_create.c
+    musl/src/thread/coop-threads/pthread_detach.c
+    musl/src/thread/coop-threads/pthread_getname_np.c
+    musl/src/thread/coop-threads/pthread_join.c
+    musl/src/thread/coop-threads/pthread_setname_np.c
   )
 else()
   # pthreads stubs for single-threaded environment
   list(APPEND top_half_sources
-    ../thread-stub/pthread_barrier_destroy.c
-    ../thread-stub/pthread_barrier_init.c
-    ../thread-stub/pthread_barrier_wait.c
-    ../thread-stub/pthread_cond_broadcast.c
-    ../thread-stub/pthread_cond_destroy.c
-    ../thread-stub/pthread_cond_init.c
-    ../thread-stub/pthread_cond_signal.c
-    ../thread-stub/pthread_cond_timedwait.c
-    ../thread-stub/pthread_cond_wait.c
-    ../thread-stub/pthread_create.c
-    ../thread-stub/pthread_detach.c
-    ../thread-stub/pthread_join.c
-    ../thread-stub/pthread_mutex_consistent.c
-    ../thread-stub/pthread_mutex_getprioceiling.c
-    ../thread-stub/pthread_mutex_lock.c
-    ../thread-stub/pthread_mutex_timedlock.c
-    ../thread-stub/pthread_mutex_trylock.c
-    ../thread-stub/pthread_mutex_unlock.c
-    ../thread-stub/pthread_once.c
-    ../thread-stub/pthread_rwlock_rdlock.c
-    ../thread-stub/pthread_rwlock_timedrdlock.c
-    ../thread-stub/pthread_rwlock_timedwrlock.c
-    ../thread-stub/pthread_rwlock_tryrdlock.c
-    ../thread-stub/pthread_rwlock_trywrlock.c
-    ../thread-stub/pthread_rwlock_unlock.c
-    ../thread-stub/pthread_rwlock_wrlock.c
-    ../thread-stub/pthread_spin_lock.c
-    ../thread-stub/pthread_spin_trylock.c
-    ../thread-stub/pthread_spin_unlock.c
+    musl/src/thread/single-threaded/futex.c
+    musl/src/thread/single-threaded/pthread_create.c
+    musl/src/thread/single-threaded/pthread_detach.c
+    musl/src/thread/single-threaded/pthread_join.c
   )
 endif()
 

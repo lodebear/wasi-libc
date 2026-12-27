@@ -14,12 +14,18 @@
 #include <wasi/api.h>
 #include <wasi/libc-find-relpath.h>
 #include <wasi/libc.h>
+#include <wasi/report-error.h>
 
-#ifndef __wasip1__
+#if defined(__wasip2__) || defined(__wasip3__)
 #include <wasi/descriptor_table.h>
 #include <wasi/file.h>
 #include <wasi/file_utils.h>
 #endif
+
+#if defined(__wasip1__) || defined(__wasip2__) || defined(__wasip3__)
+/// Access to the the above preopen must be protected in the presence of
+/// threads.
+DECLARE_STRONG_LOCK(lock, static);
 
 #if defined(__wasip1__)
 typedef struct {
@@ -29,13 +35,16 @@ typedef struct {
 typedef __wasi_fd_t preopen_t;
 
 static void assert_preopen_valid(preopen_t fd) {
+  (void)fd;
   assert(fd != AT_FDCWD);
   assert(fd != -1);
 }
 
+#ifndef NDEBUG
 static void preopen_state_assert_open(const preopen_state_t *state) {
   assert(state->fd != -1);
 }
+#endif
 
 static int preopen_state_initialize(preopen_state_t *state, preopen_t fd) {
   state->fd = fd;
@@ -46,7 +55,7 @@ static int preopen_state_get_fd(const preopen_state_t *state) {
   return state->fd;
 }
 
-static void preopen_state_close(preopen_state_t *state) {}
+static void preopen_state_close(preopen_state_t *state) { (void)state; }
 
 #elif defined(__wasip2__) || defined(__wasip3__)
 
@@ -56,18 +65,21 @@ typedef struct {
 
 typedef filesystem_preopens_own_descriptor_t preopen_t;
 
-static void assert_preopen_valid(preopen_t fd) { assert(fd.__handle != 0); }
+static void assert_preopen_valid(preopen_t fd) {
+  (void)fd;
+  assert(fd.__handle != 0);
+}
 
+#ifndef NDEBUG
 static void preopen_state_assert_open(const preopen_state_t *state) {
   assert(state->libc_fd != -1);
 }
+#endif
 
 static int preopen_state_initialize(preopen_state_t *state, preopen_t fd) {
   state->libc_fd = __wasilibc_add_file(fd, O_RDWR);
-  if (state->libc_fd < 0) {
-    filesystem_descriptor_drop_own(fd);
+  if (state->libc_fd < 0)
     return -1;
-  }
   return 0;
 }
 
@@ -95,12 +107,6 @@ static _Atomic _Bool preopens_populated = false;
 static preopen *preopens;
 static size_t num_preopens;
 static size_t preopen_capacity;
-
-/// Access to the the above preopen must be protected in the presence of
-/// threads.
-#ifdef _REENTRANT
-static volatile int lock[1];
-#endif
 
 #ifdef NDEBUG
 #define assert_invariants() // assertions disabled
@@ -220,11 +226,11 @@ static bool prefix_matches(const char *prefix, size_t prefix_len,
 /// This function takes ownership of `prefix`.
 static int internal_register_preopened_fd(__wasi_fd_t fd,
                                           const char *relprefix) {
-  LOCK(lock);
+  STRONG_LOCK(lock);
 
   int r = internal_register_preopened_fd_unlocked(fd, relprefix);
 
-  UNLOCK(lock);
+  STRONG_UNLOCK(lock);
 
   return r;
 }
@@ -240,14 +246,8 @@ int __wasilibc_register_preopened_fd(int fd, const char *prefix) {
 // See the documentation in libc-find-relpath.h.
 int __wasilibc_find_relpath(const char *path, const char **abs_prefix,
                             char **relative_path, size_t relative_path_len) {
-  // If `chdir` is linked, whose object file defines this symbol, then we
-  // call that. Otherwise if the program can't `chdir` then `path` is
-  // absolute (or relative to the root dir), so we delegate to `find_abspath`
-  if (__wasilibc_find_relpath_alloc)
-    return __wasilibc_find_relpath_alloc(path, abs_prefix, relative_path,
-                                         &relative_path_len, 0);
-  return __wasilibc_find_abspath(path, abs_prefix,
-                                 (const char **)relative_path);
+  return __wasilibc_find_relpath_alloc(path, abs_prefix, relative_path,
+                                       &relative_path_len, 0);
 }
 
 // See the documentation in libc-find-relpath.h.
@@ -263,7 +263,7 @@ int __wasilibc_find_abspath(const char *path, const char **abs_prefix,
   // recently added preopens take precedence over less recently addded ones.
   size_t match_len = 0;
   int fd = -1;
-  LOCK(lock);
+  STRONG_LOCK(lock);
   for (size_t i = num_preopens; i > 0; --i) {
     const preopen *pre = &preopens[i - 1];
     const char *prefix = pre->prefix;
@@ -278,7 +278,7 @@ int __wasilibc_find_abspath(const char *path, const char **abs_prefix,
       *abs_prefix = prefix;
     }
   }
-  UNLOCK(lock);
+  STRONG_UNLOCK(lock);
 
   if (fd == -1) {
     errno = ENOENT;
@@ -306,11 +306,11 @@ void __wasilibc_populate_preopens(void) {
     return;
   }
 
-  LOCK(lock);
+  STRONG_LOCK(lock);
 
   // Check whether another thread initialized the preopens already.
   if (preopens_populated) {
-    UNLOCK(lock);
+    STRONG_UNLOCK(lock);
     return;
   }
 
@@ -373,6 +373,9 @@ void __wasilibc_populate_preopens(void) {
     if (r != 0)
       goto software;
   }
+  // Names are freed above; descriptors now belong to the table.
+  if (preopens.len > 0)
+    free(preopens.ptr);
 
 #else
 #error "Unknown WASI version"
@@ -381,7 +384,7 @@ void __wasilibc_populate_preopens(void) {
   // Preopens are now initialized.
   preopens_populated = true;
 
-  UNLOCK(lock);
+  STRONG_UNLOCK(lock);
 
   return;
 #ifdef __wasip1__
@@ -393,10 +396,10 @@ software:
 }
 
 void __wasilibc_reset_preopens(void) {
-  LOCK(lock);
+  STRONG_LOCK(lock);
 
   if (num_preopens) {
-    for (int i = 0; i < num_preopens; ++i) {
+    for (unsigned i = 0; i < num_preopens; ++i) {
       free((void *)preopens[i].prefix);
       preopen_state_close(&preopens[i].state);
     }
@@ -410,5 +413,20 @@ void __wasilibc_reset_preopens(void) {
 
   assert_invariants();
 
-  UNLOCK(lock);
+#ifndef __wasip1__
+  descriptor_table_clear();
+#endif
+
+  STRONG_UNLOCK(lock);
 }
+#elif defined(__webp2__)
+void __wasilibc_populate_preopens(void) {
+  WASILIBC_LOG_UNSUPPORTED("__wasilibc_populate_preopens");
+}
+
+void __wasilibc_reset_preopens(void) {
+  WASILIBC_LOG_UNSUPPORTED("__wasilibc_reset_preopens");
+}
+#else
+#error "Unknown WASI version"
+#endif
