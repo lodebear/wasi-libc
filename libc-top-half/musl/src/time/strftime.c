@@ -236,7 +236,17 @@ size_t __strftime_l(char *restrict s, size_t n, const char *restrict f, const st
 		}
 		f++;
 		pad = 0;
+#ifdef __wasip2__
+		int upper = 0, change = 0;
+		for (;; f++) {
+			if (*f == '-' || *f == '_' || *f == '0') pad = *f;
+			else if (*f == '^') upper = 1;
+			else if (*f == '#') change = 1;
+			else break;
+		}
+#else
 		if (*f == '-' || *f == '_' || *f == '0') pad = *f++;
+#endif
 		if ((plus = (*f == '+'))) f++;
 		if (isdigit(*f)) {
 			width = strtoul(f, &p, 10);
@@ -251,7 +261,19 @@ size_t __strftime_l(char *restrict s, size_t n, const char *restrict f, const st
 		}
 		f = p;
 		if (*f == 'E' || *f == 'O') f++;
-		t = __strftime_fmt_1(&buf, &k, *f, tm, loc, pad);
+		int spec = *f;
+#ifdef __wasip2__
+		/* GNU k and l are space-padded H and I. The # flag changes
+		 * case only for names, AM/PM and time zones. */
+		if (spec == 'k' || spec == 'l') {
+			if (!pad) pad = '_';
+			spec = spec == 'k' ? 'H' : 'I';
+		}
+		int lower = spec == 'P' || (change && (spec == 'p' || spec == 'Z'));
+		if (spec == 'P') spec = 'p';
+		if (change && strchr("aAbBh", spec)) upper = 1;
+#endif
+		t = __strftime_fmt_1(&buf, &k, spec, tm, loc, pad);
 		if (!t) break;
 		if (width) {
 			/* Trim off any sign and leading zeros, then
@@ -274,6 +296,14 @@ size_t __strftime_l(char *restrict s, size_t n, const char *restrict f, const st
 		}
 		if (k > n-l) k = n-l;
 		memcpy(s+l, t, k);
+#ifdef __wasip2__
+		if (upper || lower) {
+			for (size_t i=0; i<k; i++) {
+				unsigned char c = s[l+i];
+				s[l+i] = lower ? tolower(c) : toupper(c);
+			}
+		}
+#endif
 		l += k;
 	}
 	if (n) {
