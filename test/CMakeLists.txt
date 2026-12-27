@@ -687,6 +687,8 @@ if(WASI STREQUAL "p2")
   add_wasilibc_test(exit-status.c)
   add_wasilibc_test(nonblocking-flush.c NOSHARED
     LDFLAGS -Wl,--wrap=streams_method_output_stream_flush)
+  add_wasilibc_test(short-write.c FS NOSHARED
+    LDFLAGS -Wl,--wrap=streams_method_output_stream_check_write)
 endif()
 add_wasilibc_test(strchrnul.c LDFLAGS -Wl,--stack-first -Wl,--initial-memory=327680)
 add_wasilibc_test(stream-error.c FS)
